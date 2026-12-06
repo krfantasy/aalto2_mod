@@ -14,6 +14,7 @@
 // there is no process-wide "current" state: everything lives in the entry of the
 // oscillator itself.
 
+#include "dsp.hpp"
 #include "ml_types.hpp"
 
 #include <cstddef>
@@ -23,10 +24,12 @@ namespace aalto2mod {
 
 // One table entry, and the per-oscillator state the later tasks build on. Plain
 // and trivially constructible: the table is zero-initialised static storage, and an
-// entry is never constructed or destroyed, only claimed.
+// entry is never constructed or destroyed, only claimed. That is why Smoother has no
+// default member initializer: a zeroed entry is a ready one, its smoother at 0.
 struct OscState {
   const void* osc;                 // the owner; nullptr while the slot is free
   float fm, am, timbreMod, index;  // the owner's knob values, refreshed every block
+  Smoother amSmoother;             // the AM crossfade factor, carried from core call to core call
 };
 static_assert(std::is_trivially_constructible_v<OscState>);
 static_assert(std::is_trivially_copyable_v<OscState>);
@@ -91,22 +94,25 @@ void applyFmGate(const OscState& st, float* rows);
 // thread.
 void onVoiceOscillator(const void* osc, const void* synth, float* rows);
 
-// The after-core hook body: the probe dump only in this task. `carrier` is the
+// The after-core hook body: the probe dump, then the AM route. `carrier` is the
 // buffer the oscillator core just wrote its 64 carrier samples to, `in7` the seventh
 // input row (its siblings lie at fixed offsets from sp, which is `frameSp`), `mod`
-// the modulator buffer the core kept. Called from aalto2mod_stub_after_core, on the
-// audio thread.
-void afterCore(float* carrier, const float* in7, const float* mod, const void* frameSp);
+// the modulator buffer the core kept, and `osc` the oscillator the core ran for: the
+// owner of the entry, the same pointer onVoiceOscillator refreshed. With the owner's
+// AM toggle on, the route crossfades the carrier in place toward the carrier times
+// the modulator, as deep as depthFromIndex(index) says; with the toggle off, the
+// default, and the crossfade back at zero, nothing is written. Called from
+// aalto2mod_stub_after_core, on the audio thread.
+void afterCore(float* carrier, const float* in7, const float* mod, const void* frameSp,
+               const void* osc);
 
 // ---- How the later hooks use this (the convention for the next tasks) -------------
 //
 // The later hooks do not use assembly fast paths. Each later stub saves the
 // registers that are live at its site and calls C++, which looks the oscillator up
 // with stateFor and reads or writes its entry. The stub passes the oscillator
-// itself: x22 at the after-core site, x21 at the core-timbre site. afterCore keeps
-// the signature above until Task 9 adds that argument; until then it takes the
-// oscillator from where operator() kept it for its own processCore calls
-// (b203::kOscFrameThis), which is the same pointer x22 holds there.
+// itself: x22 at the after-core site (afterCore takes it as its last argument), x21
+// at the core-timbre site.
 // The FM gate has no site of its own: it rides on the voice hook (applyFmGate).
 
 }  // namespace aalto2mod

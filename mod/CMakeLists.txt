@@ -7,6 +7,7 @@ add_library(aalto2mod_core STATIC
   src/log.cpp
   src/hooks.cpp
   src/params.cpp
+  src/dsp.cpp
   src/osc_state.cpp
   src/probe.cpp
   src/voice.cpp
@@ -23,6 +24,7 @@ add_executable(aalto2mod_tests
   tests/ml_types_tests.cpp
   tests/params_tests.cpp
   tests/osc_state_tests.cpp
+  tests/dsp_tests.cpp
 )
 target_link_libraries(aalto2mod_tests PRIVATE aalto2mod_core)
 target_compile_options(aalto2mod_tests PRIVATE -Wall -Wextra)

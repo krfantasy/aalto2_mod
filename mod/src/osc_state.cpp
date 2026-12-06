@@ -37,12 +37,13 @@ bool claim(OscState& slot, const void*& expected, const void* osc) {
       expected, osc, std::memory_order_acq_rel, std::memory_order_acquire);
 }
 
-// A new owner starts from zero.
+// A new owner starts from zero: no depth behind it, and its routes faded out.
 void resetValues(OscState& slot) {
   slot.fm = 0.f;
   slot.am = 0.f;
   slot.timbreMod = 0.f;
   slot.index = 0.f;
+  slot.amSmoother.y = 0.f;
 }
 
 }  // namespace

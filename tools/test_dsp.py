@@ -1,10 +1,17 @@
-"""Integration tests for the DSP routes of the mod, starting with the FM gate.
+"""Integration tests for the DSP routes of the mod: the FM gate and the AM route.
 
 With osc/fm off, the voice hook zeroes row 3 of the oscillator's input rows just
 before the plugin calls the oscillator. The mod index knob reaches the oscillator only
 through that row, so with the gate closed the modulation oscillator no longer reaches
 the carrier's pitch: the full index knob then sounds exactly like an index of zero.
 With osc/fm on, the default, the hook writes nothing.
+
+With osc/am on, the after-core hook crossfades the carrier the oscillator core has
+just written toward the carrier times the modulator, `carrier * ((1 - r) + r * mod)`,
+with r ramped over about 8 ms and the mod index knob as the depth (index 0 is dry,
+the full knob is a pure ring modulation). With osc/am off, the default, the hook
+writes nothing, and with the knob at zero it has nothing to modulate: both renders
+are bit-identical to the pristine plugin.
 
 Knob positions are always set with --norm: in this plugin plain == normalized for
 every host parameter (0..1), so `--norm osc/index=1` is the full knob.
@@ -29,8 +36,22 @@ FM_OFF_TOLERANCE = 1e-5
 # What the index knob has to be worth for the FM-off comparison to prove anything.
 KNOB_AUDIBLE = 1e-3
 
+# The note the AM tests ring-modulate: the one the plugin sounds at 220 Hz (A3) in its
+# default state, at velocity 0.8. The checks below measure at the carrier's own
+# frequency. Measured on the pristine plugin (rising zero crossings per second, and
+# `tone`): note 69 sounds 220 Hz, note 57 110 Hz, note 81 440 Hz — the default patch
+# is an octave below concert pitch (osc/pitch defaults to 3/7 of its range).
+NOTE_A3 = "69:0.8"
+CARRIER_HZ = 220
+# What the dry carrier has to be worth for the ring-modulation comparison to prove
+# anything, and how much of it may survive the ring modulation.
+CARRIER_AUDIBLE = 0.01
+RING_RESIDUAL = 0.1
 
-class FmGateTests(unittest.TestCase):
+
+class RenderTestCase(unittest.TestCase):
+    """A test with its own temporary directory and the modded render with the log on."""
+
     def setUp(self) -> None:
         self._scratch = tempfile.TemporaryDirectory()
         self.addCleanup(self._scratch.cleanup)
@@ -39,19 +60,24 @@ class FmGateTests(unittest.TestCase):
         """`name` inside this test's own temporary directory: a path that does not exist yet."""
         return Path(self._scratch.name) / name
 
-    def render_modded(self, name: str, *flags: str) -> Path:
+    def render_modded(self, name: str, *flags: str, hooks=("voice",)) -> Path:
         """A render of the modded bundle with the mod's log on.
 
-        The log proves the gate was live: the gate is the voice hook's work, and a
-        hook that did not install ("skip voice": a word mismatch or a protection
-        failure) renders bit-identical too, so the sound alone could not tell.
+        The log proves the hooks were live: the gate is the voice hook's work and the
+        AM route is the after-core hook's, and a hook that did not install ("skip
+        voice", "skip after-core": a word mismatch or a protection failure) renders
+        bit-identical too, so the sound alone could not tell.
         """
         log = self.tmp(f"{Path(name).stem}.log")
         wav = h.render(h.modded(), self.tmp(name), "--seconds", SECONDS, *flags,
                        env={"AALTO2MOD_LOG": str(log)})
-        self.assertIn("installed voice", log.read_text().splitlines())
+        installed = log.read_text().splitlines()
+        for hook in hooks:
+            self.assertIn(f"installed {hook}", installed)
         return wav
 
+
+class FmGateTests(RenderTestCase):
     def test_fm_on_is_bit_identical_to_pristine(self):
         # FM on is the default, so the hook writes nothing: the modded render equals
         # the pristine one, at the full index knob, where there is something to gate.
@@ -79,6 +105,46 @@ class FmGateTests(unittest.TestCase):
                               "--seconds", SECONDS, "--norm", "osc/index=1")
         knob = h.compare(index_zero, index_full)
         self.assertGreater(knob["max_abs_diff"], KNOB_AUDIBLE)
+
+
+class AmRouteTests(RenderTestCase):
+    def render_am(self, name: str, *flags: str) -> Path:
+        """A modded render of A3 with the voice and the after-core hook proven live."""
+        return self.render_modded(name, "--note", NOTE_A3, *flags,
+                                  hooks=("voice", "after-core"))
+
+    def test_am_on_with_index_zero_is_bit_identical_to_pristine(self):
+        # AM on, with the mod index knob at its default of zero: the route has no
+        # depth, so it leaves every carrier sample as the core wrote it and the render
+        # equals the pristine default one. That the toggle does something once there
+        # is a depth is the next test's to show.
+        pristine = h.render(h.pristine(), self.tmp("pristine.wav"), "--seconds", SECONDS,
+                            "--note", NOTE_A3)
+        modded = self.render_am("modded.wav", "--norm", "osc/am=1")
+        result = h.compare(pristine, modded)
+        self.assertEqual(result["max_abs_diff"], 0)
+        self.assertEqual(result["num_diff"], 0)
+
+    def test_am_ring_modulates_at_full_depth(self):
+        # FM off on both, so the index knob feeds the AM route alone. a: the carrier
+        # dry (AM off); b: ring-modulated at the full knob (AM on).
+        a = self.render_am("modded-am-off.wav", "--norm", "osc/fm=0", "--norm", "osc/index=1")
+        b = self.render_am("modded-am-on.wav", "--norm", "osc/fm=0", "--norm", "osc/index=1",
+                           "--norm", "osc/am=1")
+
+        # The dry carrier sounds its note ...
+        amplitude_a = h.tone(a, CARRIER_HZ)["amplitude"]
+        self.assertGreater(amplitude_a, CARRIER_AUDIBLE)
+        # ... and the ring modulation takes the note's frequency away: the modulator
+        # runs at the carrier's own frequency by default, so their product has none
+        # of the carrier's fundamental left ...
+        amplitude_b = h.tone(b, CARRIER_HZ)["amplitude"]
+        self.assertLess(amplitude_b, RING_RESIDUAL * amplitude_a)
+        # ... but it is still a sound, not silence.
+        stats_b = h.stats(b)
+        self.assertGreater(stats_b["rms"], CARRIER_AUDIBLE)
+        # Finite output at the knob's extreme.
+        self.assertEqual(stats_b["nonfinite"], 0)
 
 
 if __name__ == "__main__":

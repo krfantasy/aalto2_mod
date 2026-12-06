@@ -1,42 +1,56 @@
 #include "osc_state.hpp"
 
-#include "aalto_build.hpp"
 #include "probe.hpp"
 
 // The after-core hook body. aalto2mod_stub_after_core calls the extern "C" alias
-// below after each processCore call of AaltoOscillator::operator() returns — two
-// per oscillator invocation — with the carrier buffer the core wrote, the in7 row
-// (the anchor of the frame layout), the modulator buffer and the frame's sp.
+// below after each processCore call of AaltoOscillator::operator() returns — two per
+// oscillator invocation — with the carrier buffer the core wrote, the in7 row (the
+// anchor of the frame layout), the modulator buffer, the frame's sp and the
+// oscillator itself: x22 at the site, the same pointer the voice hook refreshed the
+// entry with.
 //
-// In this task it only dumps. The AM route of Task 9 takes over from here, and that
-// task gives this function the oscillator as an argument, as osc_state.hpp documents.
-// The FM gate needed no site of its own: it rides on the voice hook (applyFmGate).
+// Two things happen here, in this order. The probe dump, when the probe is on: first,
+// so that it shows the carrier as the core wrote it. Then the AM route: with the
+// oscillator's AM toggle on, the carrier is crossfaded in place toward the carrier
+// times the modulator, as deep as the mod index knob stands (applyAm in dsp.cpp). The
+// crossfade factor lives in the oscillator's own entry, so it ramps in and out over
+// about 8 ms and every oscillator of every instance fades on its own.
 //
-// Audio thread: no allocation, no lock, no log, no throw; when the probe is off the
-// call returns after one tested branch.
+// With AM off, the default, and no crossfade left to fade out, nothing is written:
+// the call looks the entry up, reads its three values and returns.
+//
+// Audio thread: no allocation, no lock, no log, no throw.
 
 extern "C" void aalto2mod_after_core(float* carrier, const float* in7,
-                                     const float* mod, const void* frameSp);
+                                     const float* mod, const void* frameSp,
+                                     const void* osc);
 
 namespace aalto2mod {
 
 void afterCore(float* carrier, const float* in7, const float* mod,
-               const void* frameSp) {
-  (void)in7;  // the dumps read the sibling rows from frameSp's fixed offsets
-  if (!probe::enabled()) {
+               const void* frameSp, const void* osc) {
+  (void)in7;  // the dump reads the sibling rows from frameSp's fixed offsets
+  OscState& st = stateFor(osc);
+  if (probe::enabled()) {
+    probe::dumpCore(frameSp, carrier, mod, st.index);
+  }
+
+  const bool enabled = st.am >= 0.5f;
+  const float depth = depthFromIndex(st.index);
+  // The route runs while it is on with a depth to modulate at, and for as long as its
+  // crossfade is still fading back to dry: after the toggle went off, or the knob came
+  // down to zero. Any other time it would leave the carrier as it is, so it does.
+  const bool running = (enabled && depth > 0.f) || st.amSmoother.y != 0.f;
+  if (!running) {
     return;
   }
-  // Until Task 9 passes the oscillator, it is where operator() kept it for its own
-  // processCore calls: the same pointer the voice hook claimed the entry with.
-  const auto* frame = static_cast<const unsigned char*>(frameSp);
-  const void* const osc =
-      *reinterpret_cast<const void* const*>(frame + b203::kOscFrameThis);
-  probe::dumpCore(frameSp, carrier, mod, stateFor(osc).index);
+  applyAm(carrier, mod, depth, enabled ? 1.f : 0.f, st.amSmoother);
 }
 
 }  // namespace aalto2mod
 
 extern "C" void aalto2mod_after_core(float* carrier, const float* in7,
-                                     const float* mod, const void* frameSp) {
-  aalto2mod::afterCore(carrier, in7, mod, frameSp);
+                                     const float* mod, const void* frameSp,
+                                     const void* osc) {
+  aalto2mod::afterCore(carrier, in7, mod, frameSp, osc);
 }

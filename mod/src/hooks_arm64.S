@@ -86,7 +86,16 @@ _aalto2mod_stub_voice:
 // At this site x30 is dead (the site is right after a bl), and at the resume point
 // (0x17a670) every register use is a load first — q0/q1 from sp, x8 from
 // [sp + 0x4b0], x23/x10 from [sp + 0x28] — except the displaced w9, which the
-// stock instruction sets; everything else live is callee-saved.
+// stock instruction sets; everything else live is callee-saved. x22 is one of those:
+// the stock code loaded the oscillator into it just above the call (0x17a664), so it
+// is the oscillator here, the C call leaves it alone, and the stock code reads it
+// again after the resume point (0x17a700). It goes to the C entry as the fifth
+// argument: the owner of the state entry, the same pointer the voice hook used.
+//
+// The first argument, the carrier, is the buffer the core has just written, and the
+// C entry may rewrite it in place: with the AM toggle on it crossfades the carrier
+// toward the carrier times the modulator (applyAm in dsp.cpp). Nothing of the stock
+// code reads that buffer before the resume point.
     .align 2
     .globl _aalto2mod_stub_after_core
 _aalto2mod_stub_after_core:
@@ -95,6 +104,7 @@ _aalto2mod_stub_after_core:
     add     x1, sp, #0xb60           // sp + 0xb60: in7, the frame layout's anchor
     ldr     x2, [sp, #0x4d0]         // the modulator buffer pointer
     mov     x3, sp                   // the frame, for the fixed offsets
+    mov     x4, x22                  // the oscillator
     bl      _aalto2mod_after_core
     // The displaced instruction.
     mov     w9, #0
