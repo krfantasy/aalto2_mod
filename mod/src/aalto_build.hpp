@@ -12,6 +12,18 @@
 // That is why a hook must find kWord… at kSite… before it changes anything.
 namespace aalto2mod::b203 {
 
+// ---- Build identity -------------------------------------------------------------------------
+
+// The LC_UUID of the arm64 slice, the same in the pristine build and in the patched
+// bundle (adding a load command does not change it). pluginImageBase() recognizes the
+// loaded plugin by it: the bundle may be renamed or moved, and a pristine and a modded
+// copy could be loaded in one process, where only the modded one depends on
+// libaalto2mod.dylib.
+inline constexpr unsigned char kArm64Uuid[16] = {
+    0xe3, 0xbd, 0x93, 0x97, 0x3c, 0x95, 0x32, 0x6d,
+    0xb5, 0x81, 0x43, 0xe8, 0xdf, 0x26, 0xff, 0x70,
+};
+
 // ---- Code cave and file layout --------------------------------------------------------------
 
 // 3712 zero bytes, the executable tail of __TEXT: one 16-byte veneer per hook goes here.

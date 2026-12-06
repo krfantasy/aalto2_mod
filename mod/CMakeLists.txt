@@ -1,7 +1,11 @@
+# The hook test stub is arm64 assembly.
+enable_language(ASM)
+
 # Everything that can be unit-tested goes into the static library aalto2mod_core. Only
 # mod_main.cpp, the load constructor, is exclusive to the dylib.
 add_library(aalto2mod_core STATIC
   src/log.cpp
+  src/hooks.cpp
 )
 target_include_directories(aalto2mod_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(aalto2mod_core PRIVATE -Wall -Wextra)
@@ -9,6 +13,8 @@ target_compile_options(aalto2mod_core PRIVATE -Wall -Wextra)
 add_executable(aalto2mod_tests
   tests/test_main.cpp
   tests/log_tests.cpp
+  tests/hooks_tests.cpp
+  tests/hooks_test_stub.S
 )
 target_link_libraries(aalto2mod_tests PRIVATE aalto2mod_core)
 target_compile_options(aalto2mod_tests PRIVATE -Wall -Wextra)
