@@ -6,6 +6,7 @@ enable_language(ASM)
 add_library(aalto2mod_core STATIC
   src/log.cpp
   src/hooks.cpp
+  src/params.cpp
 )
 target_include_directories(aalto2mod_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(aalto2mod_core PRIVATE -Wall -Wextra)
@@ -15,6 +16,8 @@ add_executable(aalto2mod_tests
   tests/log_tests.cpp
   tests/hooks_tests.cpp
   tests/hooks_test_stub.S
+  tests/ml_types_tests.cpp
+  tests/params_tests.cpp
 )
 target_link_libraries(aalto2mod_tests PRIVATE aalto2mod_core)
 target_compile_options(aalto2mod_tests PRIVATE -Wall -Wextra)
@@ -26,6 +29,7 @@ set_target_properties(aalto2mod_tests PROPERTIES
 # own directory through the install name, so it must not depend on where it was built.
 add_library(aalto2mod SHARED
   src/mod_main.cpp
+  src/hooks_arm64.S
 )
 target_link_libraries(aalto2mod PRIVATE aalto2mod_core)
 target_compile_options(aalto2mod PRIVATE -Wall -Wextra)
