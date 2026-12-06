@@ -2,62 +2,66 @@
 
 // Per-oscillator state and the knob values the FM / AM / timbre routes will use.
 //
-// onVoiceOscillator runs on the audio thread, once per active voice and 64-sample
-// block, just before the plugin calls the oscillator (the voice hook, 0x27c14). It
-// must never allocate, lock, log or throw, and must not initialise anything on its
-// first call: the state table is zero-initialised static storage, the four parameter
-// paths are built at compile time, and the plugin-call table is warmed by the load
-// constructor.
+// onVoiceOscillator runs on the audio thread, once per oscillator invocation and
+// 64-sample block, just before the plugin calls the oscillator (the voice hook,
+// 0x27c14). The hooks built on this file never allocate, lock, log or throw, and
+// they initialise nothing on their first call: the state table is zero-initialised
+// static storage, the four parameter paths are built at compile time, and the
+// plugin-call table is warmed by the load constructor. No thread-local storage
+// either: for a dylib on Darwin it bootstraps lazily on first use in each thread.
+//
+// Several plugin instances may be processed on parallel threads, as Live does, so
+// there is no process-wide "current" state: everything lives in the entry of the
+// oscillator itself.
 
 #include "ml_types.hpp"
 
 #include <cstddef>
-#include <cstdint>
+#include <type_traits>
 
 namespace aalto2mod {
 
-// The values one voice's oscillator works with, refreshed every block from the
-// plugin's parameter store. Read by the asm fast paths of the later tasks, so the
-// layout is fixed: osc at 0, fm at 8, am at 12, timbreMod at 16, index at 20.
-struct CurrentOsc {
-  const void* osc;
-  float fm, am, timbreMod, index;
-};
-
-static_assert(offsetof(CurrentOsc, osc) == 0);
-static_assert(offsetof(CurrentOsc, fm) == 8);
-static_assert(offsetof(CurrentOsc, am) == 12);
-static_assert(offsetof(CurrentOsc, timbreMod) == 16);
-static_assert(offsetof(CurrentOsc, index) == 20);
-
-// Written only in onVoiceOscillator; the C-linkage name keeps the layout visible to
-// the assembly fast paths of the later tasks.
-extern "C" CurrentOsc g_aalto2mod_current;
-
-// One table entry per oscillator. The later tasks hang per-voice working state
-// (phase gates, ramp positions) next to the pointer; this task only makes the table
-// keep the pointers.
+// One table entry, and the per-oscillator state the later tasks build on. Plain
+// and trivially constructible: the table is zero-initialised static storage, and an
+// entry is never constructed or destroyed, only claimed.
 struct OscState {
-  const void* osc;
+  const void* osc;                 // the owner; nullptr while the slot is free
+  float fm, am, timbreMod, index;  // the owner's knob values, refreshed every block
 };
+static_assert(std::is_trivially_constructible_v<OscState>);
+static_assert(std::is_trivially_copyable_v<OscState>);
 
-// The table size: more distinct oscillators than this reuse the oldest entry, under
-// the round-robin rule documented at stateFor.
+// The table size: more distinct oscillators than this replace the oldest claims,
+// under the cursor rule documented at stateFor.
 inline constexpr size_t kOscTableSize = 64;
 
-// The table entry for `osc`, creating it when it is new. A table with room appends;
-// a full table replaces the slot at a round-robin cursor that starts at slot 0, so
-// the 65th distinct oscillator takes slot 0 and every pointer that is in the table
-// keeps its own entry from then on.
+// The entry of `osc`, claiming one when the oscillator is new.
+//
+// The table is one static array of kOscTableSize slots, and a slot is claimed with
+// a single atomic compare-exchange on its pointer, so that two threads can never
+// hand one slot to two oscillators:
+// - an oscillator that already owns a slot gets that slot;
+// - a new one takes the first free slot in index order;
+// - when the table is full it replaces the slot at a cursor that starts at 0 and
+//   advances by one per replacement (the 65th distinct oscillator takes slot 0, the
+//   66th slot 1, and so on), exchanging the pointer it saw for its own. A thread
+//   that loses an exchange, because the slot changed under it, retries with the
+//   next candidate.
+// A claim resets the entry's values. From then on the entry is written only by the
+// thread that owns the oscillator. No allocation, no lock.
 OscState& stateFor(const void* osc);
 
-// Reads the four knob values of `synth`'s parameter store into `c` (osc is left as
-// the caller set it): osc/fm, osc/am, osc/timbre_mod and osc/index.
-void refreshOscState(CurrentOsc& c, const void* synth);
+// Reads osc/fm, osc/am, osc/timbre_mod and osc/index from the parameter store of
+// `synth` into the entry, through `api`. The values are real: index is 0…11.
+void refreshOscState(const ml::Api& api, OscState& st, const void* synth);
 
-// The voice hook body: stateFor, refreshOscState, g_aalto2mod_current and the probe
-// dump of the block's eight input rows. Called from aalto2mod_stub_voice, on the
-// audio thread.
+// The same through the plugin's own call table: the form the audio thread uses.
+inline void refreshOscState(OscState& st, const void* synth) {
+  refreshOscState(ml::pluginApi(), st, synth);
+}
+
+// The voice hook body: stateFor, refreshOscState, then the probe dump of the
+// block's eight input rows. Called from aalto2mod_stub_voice, on the audio thread.
 void onVoiceOscillator(const void* osc, const void* synth, const void* rows);
 
 // The after-core hook body: the probe dump only in this task. `carrier` is the
@@ -66,5 +70,15 @@ void onVoiceOscillator(const void* osc, const void* synth, const void* rows);
 // the modulator buffer the core kept. Called from aalto2mod_stub_after_core, on the
 // audio thread.
 void afterCore(float* carrier, const float* in7, const float* mod, const void* frameSp);
+
+// ---- How the later hooks use this (the convention for the next tasks) -------------
+//
+// The later hooks do not use assembly fast paths. Each later stub saves the
+// registers that are live at its site and calls C++, which looks the oscillator up
+// with stateFor and reads or writes its entry. The stub passes the oscillator
+// itself: x22 at the after-core site, x21 at the core-timbre site. afterCore keeps
+// the signature above until Task 9 adds that argument; until then it takes the
+// oscillator from where operator() kept it for its own processCore calls
+// (b203::kOscFrameThis), which is the same pointer x22 holds there.
 
 }  // namespace aalto2mod

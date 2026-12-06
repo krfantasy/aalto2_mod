@@ -4,8 +4,9 @@
 // short texts are stored inline in localData, type and sizeInBytes are set, and
 // runtimePath is makePath. An entry gets a fake implementation when a test first
 // needs it; the entries left null here are realFloatValueAtPath, treeValueAt,
-// valueEq, addUniqueToggle and addControlLabel. addControlLabel is never faked: its
-// callers are checked through makeToggleValues (Task 11).
+// valueEq, addUniqueToggle and addControlLabel. realFloatValueAtPath is faked in
+// osc_state_tests.cpp, the one place it is read; addControlLabel is never faked:
+// its callers are checked through makeToggleValues (Task 11).
 //
 // Like the plugin's inline values, the fakes point dataPtr at the Value itself. A
 // bitwise copy of such a value keeps pointing at its original, which the plugin's

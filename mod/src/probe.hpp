@@ -8,7 +8,9 @@
 // core_hooks) stay allocation-free by inspection. The three environment variables
 // are read once, in the load constructor; when the directory is not set the hooks
 // do no I/O at all. Enabled writes use open/write/close on a stack path buffer:
-// no allocation, no stdio locks, nothing thrown.
+// no allocation, no stdio locks, nothing thrown. The call counter below is plain:
+// the probe is a diagnostic for the single-threaded offline harness, not for a
+// host that processes instances in parallel.
 
 #include <cstddef>
 #include <cstdint>
@@ -30,13 +32,14 @@ void init();
 bool enabled();
 
 // onVoiceOscillator's dump: the eight input rows at `rows` (row k at
-// rows + 0x100·k, 64 floats each) as voice_<n>_row<k>.f32 under the number of the
-// block's first core call, and one "voice <n> <index>" line in index_param.txt.
+// rows + 0x100·k, 64 floats each) as voice_<n>_row<k>.f32 under the number n of
+// the voice's first core call, and one "voice <n> <index>" line in index_param.txt.
 void dumpVoice(const void* rows, float index);
 
 // afterCore's dump: advances the call counter, writes core_<n>_<name>.f32 for the
 // buffers that are on (carrier, mod and in1..in9 from `frameSp`'s fixed offsets),
-// and one "core <n> <index>" line in index_param.txt.
+// and one "core <n> <index>" line in index_param.txt. The counter counts every
+// processCore call from the first: four voices per host block, two calls each.
 void dumpCore(const void* frameSp, const float* carrier, const float* mod,
               float index);
 

@@ -73,9 +73,10 @@ _aalto2mod_stub_voice:
     br      x16
 
 // The after-core hook stub. installHook replaces the word at kSiteAfterCore
-// (0x17a66c, `mov w9, #0`, the instruction after the second processCore call of
-// AaltoOscillator::operator() returns) with a branch to a cave veneer, and the
-// veneer jumps here.
+// (0x17a66c, `mov w9, #0`, the instruction after the processCore call of
+// AaltoOscillator::operator()) with a branch to a cave veneer, and the veneer jumps
+// here. That call sits in a two-iteration loop, once per half-block, so this site
+// runs after each of an oscillator invocation's two processCore calls.
 //
 // At this site x30 is dead (the site is right after a bl), and at the resume point
 // (0x17a670) every register use is a load first — q0/q1 from sp, x8 from

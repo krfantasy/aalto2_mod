@@ -9,11 +9,11 @@ Knob positions are always set with --norm: in this plugin plain == normalized fo
 every host parameter (they are 0..1), so plain units do not exist in the harness.
 
 Call ranges (the dylib's own default stays 1:6; only this script passes explicit
-ranges): the ten static scenarios dump calls 589:604 — settled values, because
-the oscillator runs 4x per 64-frame host block and the discarded warm-up block
-plus the first note block (where no knob change has taken effect yet) occupy the
-first calls. timbre_step dumps calls 1:200 with the in1..in6 buffers, covering
-the 0.03 s knob step.
+ranges): the ten static scenarios dump calls 589:604 — settled values, because a
+64-frame host block is eight processCore calls (four voices, two calls each) and
+the discarded warm-up block plus the first note blocks, where no knob change has
+taken effect yet, occupy the first calls. timbre_step dumps calls 1:200 with the
+in1..in6 buffers, covering the 0.03 s knob step.
 
 Standard library only.
 """

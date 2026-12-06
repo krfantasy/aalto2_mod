@@ -31,10 +31,15 @@ constexpr const char* kRowNames[kRowCount] = {
 };
 
 // The number of the core call now running: it counts every processCore invocation
-// from the first, two per oscillator call. The plan's numbering wanted to start at
-// 1 with the first call that sees the note, but a hook cannot see note events, so
-// in the offline harness calls 1..4 belong to the discarded warm-up block (the
-// voice's oscillator runs there too) and the note phase starts at call 5.
+// from the first. Four voices are processed per 64-frame host block and each voice's
+// oscillator calls processCore twice (the two half-blocks), so a host block is eight
+// calls and the voice dumps carry every second number: voice 1, core 1, core 2,
+// voice 3, core 3, core 4, …
+//
+// The plan's numbering wanted to start at 1 with the first call that sees the note,
+// but a hook cannot see note events. In the offline harness calls 1..8 belong to the
+// discarded warm-up block, whose oscillators run too, with the default knob values;
+// the note phase starts at call 9.
 uint64_t g_callCount = 0;
 
 // One enable flag per name, for parsing AALTO2MOD_PROBE_BUFFERS.
@@ -154,7 +159,7 @@ void dumpVoice(const void* rows, float index) {
   if (!g_enabled) {
     return;
   }
-  const uint64_t n = g_callCount + 1;  // the block's first core call
+  const uint64_t n = g_callCount + 1;  // this voice's first core call
   if (n >= g_callsLo && n <= g_callsHi) {
     const auto* base = static_cast<const unsigned char*>(rows);
     for (size_t k = 0; k < kRowCount; ++k) {

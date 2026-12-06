@@ -8,9 +8,13 @@
 // the block.
 //
 // Audio thread: no allocation, no lock, no log, no throw, and nothing initialised
-// here on the first call — the table and g_aalto2mod_current are static storage,
-// the parameter paths are compile-time constants and the plugin-call table was
-// warmed by the load constructor.
+// here on the first call — the table is zero-initialised static storage claimed by
+// one compare-exchange, the parameter paths are compile-time constants and the
+// plugin-call table was warmed by the load constructor.
+//
+// Four voices pass here per 64-frame host block, from any number of plugin
+// instances on parallel threads, so every value lives in the oscillator's own
+// entry: there is nothing process-wide to race on.
 
 extern "C" void aalto2mod_on_voice_oscillator(const void* osc, const void* synth,
                                               const void* rows);
@@ -18,15 +22,9 @@ extern "C" void aalto2mod_on_voice_oscillator(const void* osc, const void* synth
 namespace aalto2mod {
 
 void onVoiceOscillator(const void* osc, const void* synth, const void* rows) {
-  // The entry now exists and remembers this oscillator; the later tasks hang their
-  // per-voice working state next to the pointer. This task only refreshes the knob
-  // values and dumps.
-  stateFor(osc);
-
-  refreshOscState(g_aalto2mod_current, synth);
-  g_aalto2mod_current.osc = osc;
-
-  probe::dumpVoice(rows, g_aalto2mod_current.index);
+  OscState& st = stateFor(osc);
+  refreshOscState(st, synth);
+  probe::dumpVoice(rows, st.index);
 }
 
 }  // namespace aalto2mod

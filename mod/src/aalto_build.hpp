@@ -161,6 +161,9 @@ inline constexpr uint32_t kOscFrameIn8 = 0x960;
 inline constexpr uint32_t kOscFrameIn9 = 0x760;
 // [sp + 0x4d0] holds the pointer to the buffer that keeps the modulator.
 inline constexpr uint32_t kOscFrameOutPointer = 0x4d0;
+// [sp + 0x38]: the oscillator. operator() keeps its `this` there (0x178f38) and
+// loads it into x0 before each of its two processCore calls (0x17a660).
+inline constexpr uint32_t kOscFrameThis = 0x38;
 
 // ---- AaltoSynth::processVoice ----------------------------------------------------------------
 
