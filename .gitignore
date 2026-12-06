@@ -1,6 +1,7 @@
 # Build output and backups.
 build/
 backup/
+__pycache__/
 
 # The vendor plugin: never modified, never committed.
 Aalto 2
