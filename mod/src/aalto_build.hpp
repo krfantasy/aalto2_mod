@@ -121,8 +121,8 @@ inline constexpr uint32_t kTreeMapSize = 24;
 // ---- AaltoSynth and its voices --------------------------------------------------------------
 
 inline constexpr uint32_t kSynthParamStore = 0x28;  // AaltoSynth -> its ParameterStore
-// ParameterStore -> the real-value tree, the one processVoice reads.
-inline constexpr uint32_t kParamStoreRealTreeOffset = 0xf8;
+// AaltoSynth -> the real-value tree (ParameterStore + 0xd0).
+inline constexpr uint32_t kSynthRealTreeOffset = 0xf8;
 inline constexpr uint32_t kVoiceStride = 0x4660;  // voice k is at synth + k * kVoiceStride
 inline constexpr uint32_t kVoiceOscillatorOffset = 0x4b0;  // Voice -> its oscillator
 
