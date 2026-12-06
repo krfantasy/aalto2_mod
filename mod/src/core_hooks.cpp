@@ -8,9 +8,9 @@
 // per oscillator invocation — with the carrier buffer the core wrote, the in7 row
 // (the anchor of the frame layout), the modulator buffer and the frame's sp.
 //
-// In this task it only dumps. The FM gate and the timbre route of the later tasks
-// take over from here; Task 9 gives this function the oscillator as an argument,
-// as osc_state.hpp documents.
+// In this task it only dumps. The AM route of Task 9 takes over from here, and that
+// task gives this function the oscillator as an argument, as osc_state.hpp documents.
+// The FM gate needed no site of its own: it rides on the voice hook (applyFmGate).
 //
 // Audio thread: no allocation, no lock, no log, no throw; when the probe is off the
 // call returns after one tested branch.

@@ -5,13 +5,15 @@
 #include "osc_state.hpp"
 
 #include "aalto_build.hpp"
+#include "dsp_facts.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 // stateFor's table is process-wide static storage, and the stateFor test is the only
 // one that touches it: the table starts empty, with every slot free. The reads test
-// works on an entry of its own and never reaches the table.
+// and the two FM gate tests work on an entry of their own and never reach the table.
 
 namespace {
 
@@ -142,4 +144,101 @@ TEST(stateFor_keeps_64_distinct_oscillators) {
   CHECK_EQ(&aalto2mod::stateFor(p[1]), entry[2]);
   CHECK_EQ(&aalto2mod::stateFor(p[3]), entry[3]);
   CHECK_EQ(&aalto2mod::stateFor(p[63]), entry[63]);
+}
+
+// ---- The FM gate -----------------------------------------------------------------------------
+
+namespace {
+
+// The oscillator's input block as processVoice lays it out: eight rows of 64 floats.
+constexpr size_t kFloatsPerRow = aalto2mod::b203::kVoiceRowStride / sizeof(float);
+constexpr size_t kBlockRows = 8;
+constexpr size_t kBlockFloats = kBlockRows * kFloatsPerRow;
+constexpr size_t kIndexRow = static_cast<size_t>(aalto2mod::kRowIndex);
+static_assert(kFloatsPerRow == 64);
+static_assert(aalto2mod::kRowIndex == 3);
+
+// The first float where the two ranges of `count` floats differ, bit for bit, or
+// `count` when they are identical. Float comparison is not enough here: -0.0 == 0.0.
+size_t firstDifference(const float* a, const float* b, size_t count) {
+  for (size_t i = 0; i < count; ++i) {
+    if (std::memcmp(&a[i], &b[i], sizeof(float)) != 0) {
+      return i;
+    }
+  }
+  return count;
+}
+
+// Every float of the block a different, exactly representable, non-zero number: a
+// float the gate leaves alone can never pass for one it zeroed, nor for its neighbour.
+float patternAt(size_t i) {
+  return static_cast<float>(i + 1) * 0.25f;
+}
+
+const int kOsc = 0;  // an address for the entry's owner; the gate never looks at it
+
+// An entry at the full index knob, `fm` as given and the other two toggles on: the
+// case where the gate has something to do, and where it must leave everything alone.
+aalto2mod::OscState stateWithFm(float fm) {
+  return aalto2mod::OscState{&kOsc, fm, 1.f, 1.f, aalto2mod::kIndexFullScale};
+}
+
+}  // namespace
+
+TEST(fmGateCloses_only_when_fm_is_off) {
+  // Below half the toggle is off, and the gate closes.
+  CHECK(aalto2mod::fmGateCloses(stateWithFm(0.f)));
+  CHECK(aalto2mod::fmGateCloses(stateWithFm(0.49f)));
+  // From half on the toggle is on, and the gate stays open.
+  CHECK(!aalto2mod::fmGateCloses(stateWithFm(0.5f)));
+  CHECK(!aalto2mod::fmGateCloses(stateWithFm(1.f)));
+
+  // Nothing else has a say. Every combination of the other three values, at each of
+  // the four fm settings above, reads the same as the four lines above do.
+  for (float am : {0.f, 0.5f, 1.f}) {
+    for (float timbreMod : {0.f, 0.5f, 1.f}) {
+      for (float index : {0.f, 5.5f, aalto2mod::kIndexFullScale}) {
+        CHECK(aalto2mod::fmGateCloses(aalto2mod::OscState{&kOsc, 0.f, am, timbreMod, index}));
+        CHECK(aalto2mod::fmGateCloses(aalto2mod::OscState{&kOsc, 0.49f, am, timbreMod, index}));
+        CHECK(!aalto2mod::fmGateCloses(aalto2mod::OscState{&kOsc, 0.5f, am, timbreMod, index}));
+        CHECK(!aalto2mod::fmGateCloses(aalto2mod::OscState{&kOsc, 1.f, am, timbreMod, index}));
+      }
+    }
+  }
+}
+
+TEST(applyFmGate_zeroes_only_the_index_row) {
+  alignas(16) float block[kBlockFloats];
+  alignas(16) float before[kBlockFloats];
+  const auto fill = [&](float (&into)[kBlockFloats]) {
+    for (size_t i = 0; i < kBlockFloats; ++i) {
+      into[i] = patternAt(i);
+    }
+  };
+
+  // ---- FM off: the index row is zero, and nothing else is touched -----------------
+  fill(block);
+  fill(before);
+  aalto2mod::applyFmGate(stateWithFm(0.f), block);
+  // Exactly +0.0 in every float of the index row, bit for bit.
+  static const float kZeros[kFloatsPerRow] = {};
+  CHECK_EQ(firstDifference(block + kIndexRow * kFloatsPerRow, kZeros, kFloatsPerRow),
+           kFloatsPerRow);
+  // The rows before it and after it, bit-identical to what they were.
+  CHECK_EQ(firstDifference(block, before, kIndexRow * kFloatsPerRow),
+           kIndexRow * kFloatsPerRow);
+  CHECK_EQ(firstDifference(block + (kIndexRow + 1) * kFloatsPerRow,
+                           before + (kIndexRow + 1) * kFloatsPerRow,
+                           (kBlockRows - kIndexRow - 1) * kFloatsPerRow),
+           (kBlockRows - kIndexRow - 1) * kFloatsPerRow);
+
+  // ---- FM on: the whole block is what it was, index knob or not -------------------
+  fill(block);
+  fill(before);
+  aalto2mod::applyFmGate(stateWithFm(1.f), block);
+  CHECK_EQ(firstDifference(block, before, kBlockFloats), kBlockFloats);
+
+  // ---- A null block is a no-op, closed or open ------------------------------------
+  aalto2mod::applyFmGate(stateWithFm(0.f), nullptr);
+  aalto2mod::applyFmGate(stateWithFm(1.f), nullptr);
 }

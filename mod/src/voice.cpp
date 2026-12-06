@@ -15,21 +15,31 @@
 // Four voices pass here per 64-frame host block, from any number of plugin
 // instances on parallel threads, so every value lives in the oscillator's own
 // entry: there is nothing process-wide to race on.
+//
+// The one thing this hook changes in the plugin's own data is the oscillator's input
+// block, and only when the FM toggle is off: applyFmGate zeroes its index row.
+// processVoice fills that row anew on every call, just above this site (0x277c4),
+// so the gate is applied on every call too. For sound the rows feed the oscillator
+// call and nothing else: the only later reader of the gated row is the min/max
+// metering that runs while the editor is open.
 
 extern "C" void aalto2mod_on_voice_oscillator(const void* osc, const void* synth,
-                                              const void* rows);
+                                              float* rows);
 
 namespace aalto2mod {
 
-void onVoiceOscillator(const void* osc, const void* synth, const void* rows) {
+void onVoiceOscillator(const void* osc, const void* synth, float* rows) {
   OscState& st = stateFor(osc);
   refreshOscState(st, synth);
+  applyFmGate(st, rows);
+  // After the gate, so the dump shows the rows as the oscillator receives them. The
+  // index written to index_param.txt stays the store's: the knob, not the gated row.
   probe::dumpVoice(rows, st.index);
 }
 
 }  // namespace aalto2mod
 
 extern "C" void aalto2mod_on_voice_oscillator(const void* osc, const void* synth,
-                                              const void* rows) {
+                                              float* rows) {
   aalto2mod::onVoiceOscillator(osc, synth, rows);
 }

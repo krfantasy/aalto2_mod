@@ -1,6 +1,7 @@
 #include "osc_state.hpp"
 
 #include "aalto_build.hpp"
+#include "dsp_facts.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -104,6 +105,21 @@ void refreshOscState(const ml::Api& api, OscState& st, const void* synth) {
   st.am = api.realFloatValueAtPath(store, kPathOscAm);
   st.timbreMod = api.realFloatValueAtPath(store, kPathOscTimbreMod);
   st.index = api.realFloatValueAtPath(store, kPathOscIndex);
+}
+
+bool fmGateCloses(const OscState& st) {
+  return st.fm < 0.5f;
+}
+
+void applyFmGate(const OscState& st, float* rows) {
+  if (rows == nullptr || !fmGateCloses(st)) {
+    return;
+  }
+  constexpr size_t kRowFloats = b203::kVoiceRowStride / sizeof(float);
+  float* row = rows + static_cast<size_t>(kRowIndex) * kRowFloats;
+  for (size_t i = 0; i < kRowFloats; ++i) {
+    row[i] = 0.f;
+  }
 }
 
 }  // namespace aalto2mod

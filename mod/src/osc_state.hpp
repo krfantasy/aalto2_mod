@@ -60,9 +60,36 @@ inline void refreshOscState(OscState& st, const void* synth) {
   refreshOscState(ml::pluginApi(), st, synth);
 }
 
-// The voice hook body: stateFor, refreshOscState, then the probe dump of the
-// block's eight input rows. Called from aalto2mod_stub_voice, on the audio thread.
-void onVoiceOscillator(const void* osc, const void* synth, const void* rows);
+// ---- The FM gate -----------------------------------------------------------------------------
+
+// True when the owner of `st` has its FM toggle off, so the mod index must not reach
+// the carrier's pitch. Depends on fm alone: fm below one half closes the gate.
+bool fmGateCloses(const OscState& st);
+
+// Cuts the mod index off from the oscillator when the gate closes. The index knob
+// reaches the oscillator only through one of its eight input rows, `rows` being the
+// first of them as processVoice laid them out, so this sets the 64 floats of row
+// kRowIndex to zero and touches nothing else.
+//
+// What a step on that row does to the sound is the plugin's own: the row passes
+// through the oscillator's smoother, which attacks fast and releases slowly like a
+// vactrol. So when the gate closes mid-note the modulation fades out over about
+// twenty milliseconds, and when it opens the modulation is at full depth within a
+// millisecond or two. Either way the waveform itself never steps: no
+// sample-to-sample jump larger than the one the FM sound makes anyway. A row zeroed
+// from the start behaves exactly like an index of zero (the FM-off render is
+// bit-identical to it).
+//
+// With the gate open, or when `rows` is null, nothing is written. The entry is never
+// modified: the AM and timbre routes keep reading the index from it.
+// No allocation, no lock, no log, no throw.
+void applyFmGate(const OscState& st, float* rows);
+
+// The voice hook body: stateFor, refreshOscState, applyFmGate, then the probe dump of
+// the block's eight input rows, which is why the dump comes last: it shows the rows as
+// the oscillator will receive them. Called from aalto2mod_stub_voice, on the audio
+// thread.
+void onVoiceOscillator(const void* osc, const void* synth, float* rows);
 
 // The after-core hook body: the probe dump only in this task. `carrier` is the
 // buffer the oscillator core just wrote its 64 carrier samples to, `in7` the seventh
@@ -80,5 +107,6 @@ void afterCore(float* carrier, const float* in7, const float* mod, const void* f
 // the signature above until Task 9 adds that argument; until then it takes the
 // oscillator from where operator() kept it for its own processCore calls
 // (b203::kOscFrameThis), which is the same pointer x22 holds there.
+// The FM gate has no site of its own: it rides on the voice hook (applyFmGate).
 
 }  // namespace aalto2mod

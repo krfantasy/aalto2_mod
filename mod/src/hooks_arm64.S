@@ -38,6 +38,11 @@ _aalto2mod_stub_ctor:
 // afterwards. x1 and x2 are only arguments of the C call: the stock code at the
 // resume point (0x27c18) sets x1 itself, and x0 is redone below because the stock
 // x0 is exactly x19 + 0x160.
+//
+// The third argument is the oscillator's 8-row input block, and the C entry may
+// write to it: with the FM toggle off the hook zeroes its row 3, the mod index
+// (applyFmGate in osc_state.cpp), before the stock oscillator call at 0x27c20 reads
+// the block. The stock code fills the rows anew on every call just above this site.
     .align 2
     .globl _aalto2mod_stub_voice
 _aalto2mod_stub_voice:
