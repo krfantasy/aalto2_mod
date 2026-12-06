@@ -8,6 +8,13 @@ lives in analyze_probe.py; this script only renders.
 Knob positions are always set with --norm: in this plugin plain == normalized for
 every host parameter (they are 0..1), so plain units do not exist in the harness.
 
+Call ranges (the dylib's own default stays 1:6; only this script passes explicit
+ranges): the ten static scenarios dump calls 589:604 — settled values, because
+the oscillator runs 4x per 64-frame host block and the discarded warm-up block
+plus the first note block (where no knob change has taken effect yet) occupy the
+first calls. timbre_step dumps calls 1:200 with the in1..in6 buffers, covering
+the 0.03 s knob step.
+
 Standard library only.
 """
 
@@ -39,8 +46,9 @@ SCENARIOS = {
     "timbre_step": ["--norm", "osc/timbre=1@0.03"],
 }
 
-PROBE_CALLS = {"timbre_step": "1:60"}
-PROBE_BUFFERS = {"timbre_step": "in1,in2,in3,in4,in5,in6"}
+SETTLED_CALLS = "589:604"
+STEP_CALLS = "1:200"
+STEP_BUFFERS = "in1,in2,in3,in4,in5,in6"
 
 
 def render_scenario(name: str) -> Path:
@@ -51,10 +59,11 @@ def render_scenario(name: str) -> Path:
     directory.mkdir(parents=True)
 
     env = {"AALTO2MOD_PROBE_DIR": str(directory)}
-    if name in PROBE_CALLS:
-        env["AALTO2MOD_PROBE_CALLS"] = PROBE_CALLS[name]
-    if name in PROBE_BUFFERS:
-        env["AALTO2MOD_PROBE_BUFFERS"] = PROBE_BUFFERS[name]
+    if name == "timbre_step":
+        env["AALTO2MOD_PROBE_CALLS"] = STEP_CALLS
+        env["AALTO2MOD_PROBE_BUFFERS"] = STEP_BUFFERS
+    else:
+        env["AALTO2MOD_PROBE_CALLS"] = SETTLED_CALLS
 
     flags = ["--seconds", SECONDS, "--note", NOTE, *SCENARIOS[name]]
     wav = render(modded(), directory / "render.wav", *flags, env=env)
