@@ -7,6 +7,10 @@ add_library(aalto2mod_core STATIC
   src/log.cpp
   src/hooks.cpp
   src/params.cpp
+  src/osc_state.cpp
+  src/probe.cpp
+  src/voice.cpp
+  src/core_hooks.cpp
 )
 target_include_directories(aalto2mod_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(aalto2mod_core PRIVATE -Wall -Wextra)
@@ -18,6 +22,7 @@ add_executable(aalto2mod_tests
   tests/hooks_test_stub.S
   tests/ml_types_tests.cpp
   tests/params_tests.cpp
+  tests/osc_state_tests.cpp
 )
 target_link_libraries(aalto2mod_tests PRIVATE aalto2mod_core)
 target_compile_options(aalto2mod_tests PRIVATE -Wall -Wextra)

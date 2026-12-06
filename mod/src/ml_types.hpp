@@ -93,7 +93,7 @@ struct Api {
 // The same 64-bit FNV-1a of each '/'-separated segment as ml::runtimePath, without
 // reading the plugin: the constants in the plan ("osc" 0x19feb01921c2125c and so on)
 // are plain FNV-1a over the segment bytes, no terminator.
-inline uint64_t hashSegment(const char* begin, const char* end) {
+inline constexpr uint64_t hashSegment(const char* begin, const char* end) {
   uint64_t hash = 0xcbf29ce484222325;  // the FNV-1a offset basis
   for (const char* p = begin; p != end; ++p) {
     hash ^= static_cast<unsigned char>(*p);
@@ -102,7 +102,7 @@ inline uint64_t hashSegment(const char* begin, const char* end) {
   return hash;
 }
 
-inline Path makePath(const char* text) {
+inline constexpr Path makePath(const char* text) {
   Path path{};
   path.copy = false;
   const char* segment = text;

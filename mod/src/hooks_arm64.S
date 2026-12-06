@@ -24,3 +24,75 @@ _aalto2mod_stub_ctor:
     adrp    x16, _g_aalto2mod_params_resume@PAGE
     ldr     x16, [x16, _g_aalto2mod_params_resume@PAGEOFF]
     br      x16
+
+// The voice hook stub. installHook replaces the word at kSiteVoice (0x27c14,
+// `add x0, x19, #0x160`, the `this` of the oscillator call at 0x27c20) with a
+// branch to a cave veneer, and the veneer jumps here. In AaltoSynth::processVoice,
+// x22 is the AaltoSynth*, x19 the voice, and just before this site the stock code
+// zeroed v3..v7 and v16..v24 (the scratch state the oscillator call expects).
+//
+// Register state at this site: x30 is dead (processVoice saved its return address
+// in its prologue), so the bl below may clobber it; x8 held sp + 0x1040, the 2-row
+// output buffer the stock code prepared at 0x27c0c; v3..v24 were zero. All three
+// are caller-saved, so the C call below clobbers them and everything is redone
+// afterwards. x1 and x2 are only arguments of the C call: the stock code at the
+// resume point (0x27c18) sets x1 itself, and x0 is redone below because the stock
+// x0 is exactly x19 + 0x160.
+    .align 2
+    .globl _aalto2mod_stub_voice
+_aalto2mod_stub_voice:
+    // The displaced instruction, doubled as the hook's first argument (the osc).
+    add     x0, x19, #0x160
+    mov     x1, x22                  // the AaltoSynth*
+    add     x2, sp, #1, lsl #12
+    add     x2, x2, #0xd40           // sp + 0x1d40: the 8 input rows
+    bl      _aalto2mod_on_voice_oscillator
+    // The call clobbered x0 and x8: redo both.
+    add     x0, x19, #0x160
+    add     x8, sp, #1, lsl #12
+    add     x8, x8, #0x40            // sp + 0x1040: the 2-row output buffer
+    // The fourteen zeroed scratch vector registers, again: the state at 0x27c20
+    // must equal the stock state.
+    movi    v3.2d, #0
+    movi    v4.2d, #0
+    movi    v5.2d, #0
+    movi    v6.2d, #0
+    movi    v7.2d, #0
+    movi    v16.2d, #0
+    movi    v17.2d, #0
+    movi    v18.2d, #0
+    movi    v19.2d, #0
+    movi    v20.2d, #0
+    movi    v21.2d, #0
+    movi    v22.2d, #0
+    movi    v23.2d, #0
+    movi    v24.2d, #0
+    // Resume at kReturnVoice (0x27c18), which sets x1 for the oscillator call.
+    adrp    x16, _g_aalto2mod_voice_resume@PAGE
+    ldr     x16, [x16, _g_aalto2mod_voice_resume@PAGEOFF]
+    br      x16
+
+// The after-core hook stub. installHook replaces the word at kSiteAfterCore
+// (0x17a66c, `mov w9, #0`, the instruction after the second processCore call of
+// AaltoOscillator::operator() returns) with a branch to a cave veneer, and the
+// veneer jumps here.
+//
+// At this site x30 is dead (the site is right after a bl), and at the resume point
+// (0x17a670) every register use is a load first — q0/q1 from sp, x8 from
+// [sp + 0x4b0], x23/x10 from [sp + 0x28] — except the displaced w9, which the
+// stock instruction sets; everything else live is callee-saved.
+    .align 2
+    .globl _aalto2mod_stub_after_core
+_aalto2mod_stub_after_core:
+    add     x0, sp, #1, lsl #12
+    add     x0, x0, #0x560           // sp + 0x1560: the carrier
+    add     x1, sp, #0xb60           // sp + 0xb60: in7, the frame layout's anchor
+    ldr     x2, [sp, #0x4d0]         // the modulator buffer pointer
+    mov     x3, sp                   // the frame, for the fixed offsets
+    bl      _aalto2mod_after_core
+    // The displaced instruction.
+    mov     w9, #0
+    // Resume at kReturnAfterCore (0x17a670).
+    adrp    x16, _g_aalto2mod_after_core_resume@PAGE
+    ldr     x16, [x16, _g_aalto2mod_after_core_resume@PAGEOFF]
+    br      x16

@@ -1,6 +1,8 @@
 #include "hooks.hpp"
 #include "log.hpp"
+#include "ml_types.hpp"
 #include "params.hpp"
+#include "probe.hpp"
 
 #include "aalto_build.hpp"
 
@@ -8,13 +10,17 @@
 #include <string>
 #include <unistd.h>
 
-// The stub of the params hook and the resume address it loads, C linkage so the
-// assembly references the plain names. mod_main.cpp fills the global in before the
-// hook is installed: the plugin's load address is random per run and must not be
-// baked into the stub as movz/movk immediates.
+// The stubs of the three hooks and the resume addresses they load, C linkage so
+// the assembly references the plain names. mod_main.cpp fills each global in
+// before its hook is installed: the plugin's load address is random per run and
+// must not be baked into the stubs as movz/movk immediates.
 extern "C" {
 uint64_t g_aalto2mod_params_resume = 0;
+uint64_t g_aalto2mod_voice_resume = 0;
+uint64_t g_aalto2mod_after_core_resume = 0;
 void aalto2mod_stub_ctor();
+void aalto2mod_stub_voice();
+void aalto2mod_stub_after_core();
 }
 
 namespace {
@@ -63,4 +69,31 @@ __attribute__((constructor)) void onLoad() {
   // mismatch, the mach_vm_protect error otherwise); this line is the one answer to
   // "did it install?".
   aalto2mod::logLine(g_paramsInstalled ? "installed params" : "skip params");
+
+  // The plugin-call table initialises itself on first use: do that here, on the
+  // loading thread, so the audio thread never sees the initialisation.
+  (void)aalto2mod::ml::pluginApi();
+  // The probe's environment variables, read once; when the directory is unset the
+  // audio hooks do no I/O at all.
+  aalto2mod::probe::init();
+
+  // The audio hooks install only on top of the params hook: without the parameters
+  // they would read, the stock behavior is the safe state.
+  if (g_paramsInstalled) {
+    g_aalto2mod_voice_resume = base + aalto2mod::b203::kReturnVoice;
+    const aalto2mod::HookSpec voice{base + aalto2mod::b203::kSiteVoice,
+                                    aalto2mod::b203::kWordVoice,
+                                    reinterpret_cast<const void*>(&aalto2mod_stub_voice),
+                                    "voice"};
+    const bool voiceInstalled = aalto2mod::installHook(voice, g_cave);
+    aalto2mod::logLine(voiceInstalled ? "installed voice" : "skip voice");
+
+    g_aalto2mod_after_core_resume = base + aalto2mod::b203::kReturnAfterCore;
+    const aalto2mod::HookSpec afterCore{base + aalto2mod::b203::kSiteAfterCore,
+                                        aalto2mod::b203::kWordAfterCore,
+                                        reinterpret_cast<const void*>(&aalto2mod_stub_after_core),
+                                        "after-core"};
+    const bool afterCoreInstalled = aalto2mod::installHook(afterCore, g_cave);
+    aalto2mod::logLine(afterCoreInstalled ? "installed after-core" : "skip after-core");
+  }
 }
