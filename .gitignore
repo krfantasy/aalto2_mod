@@ -1,0 +1,14 @@
+# Build output and backups.
+build/
+backup/
+
+# The vendor plugin: never modified, never committed.
+Aalto 2
+*.vst3
+
+# Audio renders and probe dumps.
+*.wav
+*.f32
+
+# macOS folder metadata.
+.DS_Store

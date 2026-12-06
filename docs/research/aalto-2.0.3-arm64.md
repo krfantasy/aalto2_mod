@@ -1,0 +1,272 @@
+# Aalto 2 build 2.0.3: the arm64 slice
+
+Reference for the build the mod targets: the address table the mod is built on, and the
+corrections to `aalto2-mod-handoff.md` found since the handoff was written. The same values
+are constants in `mod/src/aalto_build.hpp`, in `namespace aalto2mod::b203`.
+
+**Everything here is per build.** A vendor update overwrites the plugin and moves every
+address in this file.
+
+## Build identity
+
+| What | Value |
+|---|---|
+| `Aalto 2`, universal file | SHA-256 `058cf759642f0285856a04ee587612a746a96cfa796fd70ab3e8d92c022ff500`, 19,052,160 bytes |
+| x86_64 slice | file offset `0x4000`, 10,093,744 bytes, SHA-256 `52f01fad90b775061de435e598631a567853f5426f4432f8cb2fc6e1f1236022` |
+| arm64 slice | file offset `0x9a8000`, 8,926,848 bytes, SHA-256 `b8bfe203a2cc492b6bf79698cdcd203d688856b07dcd12179f804510314e9b04` |
+
+Only the arm64 slice is analysed and patched. The x86_64 slice is left as it is.
+
+## Binary facts
+
+- The arm64 slice is a non-PIE `MH_BUNDLE` with `vmaddr 0`. Its Mach-O header flags are
+  `0x818085`: `NOUNDEFS DYLDLINK TWOLEVEL WEAK_DEFINES BINDS_TO_WEAK MH_HAS_TLV_DESCRIPTORS`.
+  The `MH_PIE` bit `0x200000` is clear. Every address in this file is therefore an unslid
+  virtual address, and also an offset into the thin slice.
+- `__TEXT` is `vmaddr 0`, `vmsize 0x458000`, `maxprot 5` and `initprot 5`: read and
+  execute, never writable. Code can only be changed by making a page writable first.
+- 32 load commands of 4,880 bytes (`0x1310`). They end at `0x1330`. The first section,
+  `__text`, starts at `0x5f78`. The 19,528 bytes in between are zero: room for new load
+  commands.
+- Code cave: `0x457180` to `0x458000`, 3,712 zero bytes. It is the tail of `__TEXT`, right
+  after `__eh_frame` (`0x457078`, 264 bytes), so it is executable.
+- The binary is unstripped. `ml::Path` appears in the symbol table as
+  `ml::GenericPath<ml::Symbol>`, for example `ml::runtimePath(char const*)` and
+  `ml::ParameterStore::getRealFloatValueAtPath(ml::GenericPath<ml::Symbol>) const`.
+- Some functions have two symbols at one address, the complete-object and base-object
+  constructor (`C1`/`C2`) of the same class. That is a folded pair, not two functions.
+
+## Hook sites
+
+A hook replaces the word at the site with a branch to its stub. The stub executes the
+displaced instruction, which is that same word, and continues at "Return to".
+
+| Hook | Site | Original word | Displaced instruction | Return to | Function that holds the site |
+|---|---|---|---|---|---|
+| params | `0x8450` | `0xa94dd3f3` | `ldp x19, x20, [sp, #0xd8]` | `0x8454` | `AaltoSynth::AaltoSynth()` |
+| voice | `0x27c14` | `0x91058260` | `add x0, x19, #0x160` | `0x27c18` | `AaltoSynth::processVoice(int, Voice const&, …)` |
+| core-fm | `0x17665c` | `0x2940300d` | `ldp w13, w12, [x0]` | `0x176660` | `aalto::AaltoOscillator::processCore` |
+| core-timbre | `0x17674c` | `0x290032ad` | `stp w13, w12, [x21]` | `0x176750` | `aalto::AaltoOscillator::processCore` |
+| after-core | `0x17a66c` | `0x52800009` | `mov w9, #0` | `0x17a670` | `aalto::AaltoOscillator::operator()` |
+| osc-ui | `0x6be58` | `0xa94c7bfd` | `ldp x29, x30, [sp, #0xc0]` | `0x6be5c` | `ml::Collection<ml::Widget>::add_unique<SVGImage, …>` |
+
+Every return point is four bytes past its site. The osc-ui site is not in
+`makeOscWidgets` itself; see "The osc-ui site" below.
+
+## Plugin functions called by absolute address
+
+The mod never calls these directly. They are reached through one table of function
+pointers, so that code built on them can be tested against a fake.
+
+| Constant | Address | As the symbol table names it |
+|---|---|---|
+| `kFnRuntimePath` | `0x2778cc` | `ml::runtimePath(char const*)` |
+| `kFnValueCtorCStr` | `0x28890c` | `ml::Value::Value(char const*)` |
+| `kFnValueCtorFloat` | `0x288694` | `ml::Value::Value(float)` |
+| `kFnValueCtorInt` | `0x2886c8` | `ml::Value::Value(int)` |
+| `kFnValueCtorFloatList` | `0x2886e0` | `ml::Value::Value(std::initializer_list<float>)` |
+| `kFnValueDtor` | `0x288658` | `ml::Value::~Value()` |
+| `kFnValueEq` | `0x288bf4` | `ml::Value::operator==(ml::Value const&) const` |
+| `kFnPropertyTreeCtor` | `0x1f365c` | `ml::PropertyTree::PropertyTree(std::initializer_list<ml::NamedValue> const&)` |
+| `kFnTreeValueAt` | `0x1b4220` | `ml::Tree<ml::Value, ml::Symbol, std::__1::less<ml::Symbol>>::operator[](ml::GenericPath<ml::Symbol>) const` |
+| `kFnRealFloatValueAtPath` | `0xc227c` | `ml::ParameterStore::getRealFloatValueAtPath(ml::GenericPath<ml::Symbol>) const` |
+| `kFnAddUniqueToggle` | `0x5d57c` | `ml::Collection<ml::Widget>::add_unique<ToggleButton, std::initializer_list<ml::NamedValue>>(ml::GenericPath<ml::Symbol>, std::initializer_list<ml::NamedValue>)` |
+| `kFnAddControlLabel` | `0x59418` | `AaltoSynthView::addControlLabel(char const*, float, ml::Vec2, char const*)` |
+| `kFnOperatorNew` | `0x2cc194` | no function: entry 141 of `__stubs`, the lazy-binding stub for `__Znwm`, which is `operator new(unsigned long)` |
+
+Arguments follow the Apple arm64 convention:
+
+- `ml::Path ml::runtimePath(const char*)` returns its 128-byte result through the hidden
+  pointer in `x8`.
+- `ml::Value::Value(std::initializer_list<float>)` takes `x1` = data and `w2` = count.
+- `add_unique<ToggleButton, …>` takes `x0` collection, `x1` `ml::Path*`, `x2` data and
+  `w3` count.
+- `AaltoSynthView::addControlLabel(const char* text, float size, ml::Vec2 pos,
+  const char* color)` takes `x0` view, `x1` text, `s0` size, `x2` `Vec2*` and `x3` color.
+
+A stock use of `kFnOperatorNew` is at `0x6bdd8` in `add_unique<SVGImage, …>`:
+`mov w0, #0x218` then `bl 0x2cc194`.
+
+## Object layouts
+
+The layouts come from the public madronalib headers. The plugin's own code shows the
+same offsets: the `ml::Value` constructors and destructor, the `ml::PropertyTree`
+constructor and `ml::runtimePath`.
+
+- `ml::Value` is 64 bytes: `localData[48]`, `dataPtr` at 48, `type` at 56, `sizeInBytes` at
+  60. `dataPtr` equals the object itself while the value is stored inline.
+- `ml::Path` is 128 bytes: `elements[15]`, the 64-bit FNV-1a hash of each segment, then
+  `size` at 120 and `copy` at 121.
+- `ml::NamedValue` is 192 bytes: a `Path name`, then a `Value value`.
+- `ml::PropertyTree` is 88 bytes, one `Tree<ml::Value>`. A `Tree` is its own root node: a
+  `std::map` of 24 bytes, then the value.
+
+Path segment hashes. `ml::Path` hashes every `/`-separated segment with 64-bit FNV-1a
+(offset basis `0xcbf29ce484222325`, prime `0x100000001b3`, over the segment's bytes alone),
+so the mod can build identical paths itself.
+
+| Segment | Hash |
+|---|---|
+| `osc` | `0x19feb01921c2125c` |
+| `fm` | `0x08985707b541cfdc` |
+| `am` | `0x089c3707b5458253` |
+| `timbre_mod` | `0x70f2598c2d72dd1f` |
+| `index` | `0x83cf8e8f9081468b` |
+
+Calling convention, as it matters for the mod:
+
+- A `ml::Path` result or argument is 128 bytes, so declare it **by value** in
+  function-pointer types. clang then uses the hidden result register `x8` and passes a
+  reference, as the plugin does.
+- `ml::Vec2` is passed by reference in `x2` at every stock call site, so declare a
+  non-trivial copy constructor for it.
+- `std::initializer_list` is two words, data and count. The `PropertyTree` constructor
+  takes it by `const&`.
+- The plugin links the system `libc++` (`std::__1`), the same as a dylib built here, so
+  `std::initializer_list` and `operator new` interoperate.
+
+## Structures
+
+**`AaltoSynth`.**
+
+- `AaltoSynth + 0x28` is the `ParameterStore`. The constructor passes `this + 0x28` to
+  `setParameterInfo` (`0x84c8`) and to `setDefaults` (`0x84ec`).
+- `AaltoSynth + 0xf8` is its real-value tree, the one `processVoice` reads: `processVoice`
+  passes `x22 + 0xf8` as the first argument at eleven places, the first `0x22748`.
+- Voice k is at `synth + k × 0x4660` (`mov w9, #0x4660` at `0x22248`, `smaddl x20, w1, x9, x0`
+  at `0x22250`). The oscillator is at `voice + 0x4b0`: `x19 = voice + 0x350` (`0x2227c`),
+  then `x19 + 0x160` is the oscillator.
+
+**`AaltoOscillator::processCore`** (`0x17652c`, 6,352 bytes).
+
+- `x0` = `this`; `x1`…`x7` = `in1`…`in7`. `in8`, `in9` and `out` are on the stack at
+  `fp + 0x10`, `fp + 0x18` and `fp + 0x20`, where `fp` is `sp` at entry minus `0x10`.
+- `x8` on entry is the hidden result buffer that receives the carrier. `out` keeps the
+  modulator and is not overwritten.
+- `x21` holds `this` after the prologue, and `x19` holds the result buffer.
+- The first loop, head at `0x176660`, reads `in6` first: the modulator pitch increment.
+  Its only read of `in7` is at `0x1766dc`, and it never uses `x17`.
+
+**`AaltoOscillator::operator()`** (`0x177dfc`, 11,152 bytes) calls `processCore` twice per
+64-sample block. At the after-core hook, relative to `sp`:
+
+| What | Offset |
+|---|---|
+| carrier, the buffer passed in `x8` | `0x1560` |
+| `in1` … `in6` | `0x1460`, `0x1260`, `0x1160`, `0x1060`, `0xf60`, `0xd60` |
+| `in7` | `0xb60` |
+| `in8` | `0x960` |
+| `in9` | `0x760` |
+| pointer to the modulator buffer | stored at `[sp + 0x4d0]` |
+
+**`AaltoSynth::processVoice`** (`0x221f0`, 42,472 bytes).
+
+- `x22` is the `AaltoSynth*`.
+- The 8-row oscillator input is at `sp + 0x1d40 + 0x100·k`.
+- The oscillator is `x19 + 0x160`. The call is at `0x27c20`.
+- The carrier comes back in the buffer at `sp + 0x1040`, which is what `x8` is set to.
+
+**`AaltoSynthView`.**
+
+- `*(view + 8) + 0x210` is the `Collection<ml::Widget>` that stock toggles are added to.
+- Grid cell width and height are floats at `+ 0x1020` and `+ 0x1024`.
+- A widget's `PropertyTree` is at widget `+ 8`.
+
+**Register liveness** at the hook return points, caller-saved registers only, read before
+written:
+
+- after-core, `0x17a670`: none besides the displaced `w9`.
+- core-timbre, `0x176750`: `x1`, `x4`, `x8`, plus `w12` and `w13` before the displaced
+  store. No vector register.
+- voice, `0x27c18`: `x8`.
+- params, `0x8454`: none. The displaced load supplies `x19` and `x20`.
+
+## Corrections to the handoff
+
+1. **`processCore` returns the carrier through `x8` and leaves the modulator in `out`.**
+   The handoff says the finished carrier is written to `out`, which would overwrite the
+   modulator. It is not. The prologue keeps the result pointer (`mov x19, x8` at
+   `0x176568`). The first loop writes the modulator to `out` with `str s18, [x9, x8]` at
+   `0x1766d8`, the only store through `out`; `x9` is reassigned at `0x177358`. The carrier
+   is the eight 32-byte stores through `x19` at `0x177d4c` to `0x177dcc`, just before the
+   epilogue. Both callers agree: `operator()` passes `x8 = sp + 0x1560` (`0x17a61c`) and
+   `processVoice` passes `x8 = sp + 0x1040` (`0x27c0c`) and reads the carrier back from
+   `[sp + 0x1040]` right after the call (`0x27c24`).
+
+2. **The modulator pitch increment is `in6`.** The handoff's listing of the first loop
+   leaves the source "not pinned down". The loop head reads `[x6, x8]` first (`0x176660`)
+   and adds a value derived from it to the modulator phase `w12` (`0x176678`).
+
+3. **Where the parameters come from.** The static `buildSynthParameters()` (`0x933c`) is
+   called at `0x844c`, in `AaltoSynth::AaltoSynth()`. The constructor then turns each
+   description into a parameter with `ml::setParameterInfo` (`0x1b6b3c`,
+   `setParameterInfo(ml::ParameterStore&, ml::Path, const ml::PropertyTree&)`) and
+   finishes with `ml::setDefaults` (`0x35048`, `setDefaults(ml::ParameterStore&)`).
+   `buildSynthParameters` fills the vector at `sp + 0xd8`. The loop runs from `0x8454` to
+   `0x84e4`. Each iteration reads the description's `name` value, makes a path from it and
+   calls `setParameterInfo(synth + 0x28, path, description)` at `0x84d0`.
+   `setDefaults(synth + 0x28)` follows at `0x84f0`. The params hook sits at `0x8450`
+   because that is between the call that fills the list and the load of its begin and end.
+
+4. **Host parameters.** Host parameters are those with an `automatable` property. Their
+   IDs are name hashes, with a collision check.
+
+## The osc-ui site
+
+Facts about `0x6be58` that the panel work depends on. They were found while checking the
+table for this file.
+
+- The site is the epilogue of
+  `ml::Collection<ml::Widget>::add_unique<SVGImage, std::initializer_list<ml::NamedValue>>`
+  (`0x6bd94`, 288 bytes), not of `AaltoSynthView::makeOscWidgets()`.
+- `makeOscWidgets()` (`0x689a4`, 13,296 bytes) calls that function three times, at
+  `0x69c64`, `0x69dc4` and `0x69f2c`. All three are in the first half of the function, so
+  a hook there runs three times per `makeOscWidgets()` call, before the rest of the
+  oscillator panel exists.
+- At the site, `x19` and `x20` are the callee's own values, not the caller's:
+  - `0x6bda8` loads `x19 = [collection]`, the root node of the widget tree. `x19` is 0 on
+    the early return for an empty tree (`0x6bdac`).
+  - `0x6bde0` sets `x20` to the `SVGImage` it just allocated.
+- `makeOscWidgets()` keeps its view in `x19` and its `lev` in `x20` (`0x689ec`,
+  `0x689e8`). The callee saves them in its own frame: the view at `[sp + 0xb8]` and `lev`
+  at `[sp + 0xb0]`. The instruction at the return point `0x6be5c` restores them.
+- A stub that hands `x19` and `x20` to its C++ code as view and lev hands it the tree's
+  root node and a widget instead. The view and `lev` are on the stack at the offsets
+  above.
+- Stock toggles are added to a different collection: `makeInputWidgets()` passes
+  `*(view + 8) + 0x210` at `0x5bfd0` (`x20 = [view + 8]` at `0x5be34`). The three
+  `SVGImage` calls pass `*(view + 8) + 0x218` (`0x69af4`, then `0x69c50`).
+
+## How the values were checked
+
+Checked against the binary named above on 2026-12-06, all read-only:
+
+- Both hashes, and the offsets and sizes of the slices.
+- The header flags, the segment protections, the end of the load commands, the start of
+  `__text`, and the 3,712 zero bytes of the cave.
+- The word at each of the six sites, the function that holds each site, and that each
+  return point is the site plus four.
+- The symbol at each of the twelve function addresses, and the `__stubs` entry of the
+  thirteenth.
+- Every offset in "Structures", except the two grid-cell floats, in the plugin's own code.
+- The sizes and member offsets in "Object layouts", in the plugin's own code, except
+  `copy` at 121.
+- The five path hashes, by recomputing them.
+- Corrections 1 to 3, in the disassembly.
+
+The commands. `objdump` ignores `--start-address` and `--disassemble-symbols` on a
+universal file, so the arm64 slice is piped to it through stdin, which writes nothing to
+disk:
+
+```sh
+thin() { python3 -I -c 'import sys; d = open("Aalto 2", "rb").read(); sys.stdout.buffer.write(d[0x9a8000:0x9a8000+8926848])'; }
+thin | objdump -d --start-address=0x27c0c --stop-address=0x27c28 -
+nm -arch arm64 -n "Aalto 2" | c++filt | grep '^00000000002778cc'
+```
+
+Words are read straight from the file: the arm64 slice starts at `0x9a8000`, and an
+address is the offset within the slice.
+
+Not re-derived for this file, and carried over from the planning research: the grid cell
+floats at `view + 0x1020` and `+ 0x1024`, `copy` at 121 in `ml::Path`, the
+register-liveness list, the calling convention notes, and correction 4.
