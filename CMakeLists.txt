@@ -7,6 +7,17 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_subdirectory(mod)
 
+# The VST3 SDK for the harness: a per-machine location in cmake/vst3sdk.local.cmake
+# (never committed), otherwise the third_party/vst3sdk submodule.
+if(EXISTS ${CMAKE_SOURCE_DIR}/cmake/vst3sdk.local.cmake)
+    include(${CMAKE_SOURCE_DIR}/cmake/vst3sdk.local.cmake)
+endif()
+if(NOT VST3SDK_ROOT)
+    set(VST3SDK_ROOT ${CMAKE_SOURCE_DIR}/third_party/vst3sdk)
+endif()
+
+add_subdirectory(harness)
+
 # tools/loader_smoke: dlopens a bundle's Mach-O and resolves GetPluginFactory, so the
 # Python tests can load the patched plugin in a child process.
 add_executable(loader_smoke tools/loader_smoke.c)

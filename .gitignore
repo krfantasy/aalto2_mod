@@ -13,3 +13,6 @@ Aalto 2
 
 # macOS folder metadata.
 .DS_Store
+
+# The local VST3 SDK location: per-machine, never committed.
+cmake/vst3sdk.local.cmake

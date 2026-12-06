@@ -270,3 +270,59 @@ address is the offset within the slice.
 Not re-derived for this file, and carried over from the planning research: the grid cell
 floats at `view + 0x1020` and `+ 0x1024`, `copy` at 121 in `ml::Path`, the
 register-liveness list, the calling convention notes, and correction 4.
+
+## Hosting facts (Task 4, the offline harness)
+
+Measured with `build/harness/aalto2_harness` against `build/pristine/Aalto 2.vst3`,
+VST3 SDK 3.7.11 (local tree, `cmake/vst3sdk.local.cmake`).
+
+- The plugin is a **united component**: `IEditController` queried on the component
+  succeeds, `getControllerClassId` is not consulted, there is no `IConnectionPoint`,
+  and a second `initialize` on the controller half answers `kResultFalse` (S_FALSE).
+  The host must follow PlugProvider's order: try `queryInterface(IEditController)` on
+  the component first, and never create a second factory instance. A second instance
+  is a second `ClapAsVst3` wrapper with its own, empty process state.
+- The plugin declares **0 audio input busses, 2 stereo output busses** (both `kMain`,
+  default-active), and **1 input event bus** (default-active). It prints
+  `AUDIO in: 0, out: 2` to stderr while initializing. `64-bit Audio Processing not
+  supported` per the SDK validator, so `kSample32` only. All 47 validator tests pass.
+- **The first process call is swallowed by the CLAP wrapper**, note events included:
+  `ClapAsVst3::process` runs `Clap::ProcessAdapter::process`, which converts the
+  events and sorts them, but `ml::CLAPPlugin::processAudio` does not run for that
+  call; on the next call the adapter starts from an empty event list. The harness
+  therefore renders one silent warm-up block before the note (and before any counted
+  frame), exactly what a real host does between instantiation and the first note.
+  Without it the render is a ~-84 dB shaped-noise bed with no response to notes or
+  automation. With it the default render peaks at 0.2 (see below).
+- With the warm-up, parameter automation through `IParameterChanges` reaches the
+  DSP (verified: `--norm osc/pitch=0.9` changes the render far above the noise).
+
+### Host parameters (from `aalto2_harness params`, 2647 parameters)
+
+Groups: `MIDI` 2096 (learn entries), `seq` 211, `osc` 67, `delay` 55, `env2` 52,
+`env1` 51, `out` 37, `filter` 29, `lfo` 21, `gate` 21, `input` 6, `master` 1.
+
+Exact host titles (the `TITLE` substrings in `tools/harness_cli.py` are correct):
+
+| Short name | Host title | ParamID | default normalized |
+|---|---|---|---|
+| pitch | `osc/pitch` | 1840404725 | 0.4285714 |
+| ratio | `osc/ratio` | 1350412096 | 0.0625 |
+| index | `osc/index` | 528761535 | 0 |
+| timbre | `osc/timbre` | 620249328 | 0 |
+| waveshape | `osc/waveshape` | 475520229 | 0.5 |
+| noise | `osc/noise` | 847478453 | 0 |
+| offset | `osc/offset` | 600624182 | 0.5 |
+
+`osc/fm`, `osc/am` and `osc/timbre_mod` do not exist yet; the mod adds them (Tasks 6+).
+Every short title above is also a prefix of siblings (`osc/pitch_exp_p`,
+`osc/index/lfo/amount`, ...), which is why the harness resolves `--plain/--norm` keys
+by exact title first, then by a substring that matches exactly one title.
+
+Class from `aalto2_harness info`: `Audio Module Class` / `Aalto 2` /
+`31DA39A2DC6352FF8E537D20DBE46618` / Madrona Labs / 2.0.3 (sdkVersion `VST 3.8.0`,
+subCategories `Instrument|Synth`).
+
+Default render facts (2.0 s, 48 kHz, block 64, note 69 at velocity 0.8):
+`{"frames": 96000, "peak": 0.20041881501674652, "rms": 0.14463591712689206,
+"first_nonzero": 64, "nonfinite": 0}`; two renders are bit-identical.
