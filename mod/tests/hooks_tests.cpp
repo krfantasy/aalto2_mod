@@ -52,6 +52,22 @@ TEST(encodeBranch_rejects_out_of_range_or_misaligned) {
   CHECK(threw);
 }
 
+TEST(encodeBranch_accepts_the_exact_range_boundaries) {
+  // The extremes the amended contract accepts, pinned against the assembler's words:
+  // b . - 0x8000000 is 16000000, b . + 0x7fffffc is 15ffffff. The most negative offset
+  // -2^25 words is accepted, one word further throws.
+  const uintptr_t from = uintptr_t{1} << 40;
+  CHECK_EQ(encodeBranch(from, from - (uintptr_t{1} << 27)), 0x16000000u);
+  CHECK_EQ(encodeBranch(from, from + ((uintptr_t{1} << 27) - 4)), 0x15FFFFFFu);
+  bool threw = false;
+  try {
+    static_cast<void>(encodeBranch(from, from - (uintptr_t{1} << 27) - 4));
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
+}
+
 TEST(installHook_patches_the_site_and_runs_the_stub) {
   // One 16 KiB page as a stand-in for the plugin's text: mapped read-write, the code
   // written, then switched to read-execute, never read-write-execute (arm64 macOS is

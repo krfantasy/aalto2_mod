@@ -24,7 +24,8 @@ struct Cave {
 
 // The ARM64 B instruction that jumps from `from` to `to`: a 26-bit signed offset in
 // 4-byte words. Throws std::invalid_argument when either address is not a multiple of
-// 4 or the distance is 128 MiB or more.
+// 4 or the distance is below -(1 << 27) or above (1 << 27) - 4. Those two extremes are
+// accepted: B encodes offsets of -2^25 through 2^25 - 1 words.
 uint32_t encodeBranch(uintptr_t from, uintptr_t to);
 
 // Replaces the word at spec.site with a branch to a fresh veneer at cave.next, and the
