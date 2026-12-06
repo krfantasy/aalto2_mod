@@ -42,7 +42,7 @@ int usage (const char* message = nullptr)
   std::fprintf (stderr,
                 "usage:\n"
                 "  aalto2_harness info <bundle>\n"
-                "  aalto2_harness params <bundle>\n"
+                "  aalto2_harness params <bundle> [--load-state f]\n"
                 "  aalto2_harness render <bundle> --out f.wav [--seconds s] [--rate hz]\n"
                 "      [--block n] [--note p:v] [--plain k=v[@seconds]]... "
                 "[--norm k=v[@seconds]]...\n"
@@ -137,9 +137,21 @@ int cmdInfo (const std::string& bundle)
   return 0;
 }
 
-int cmdParams (const std::string& bundle)
+int cmdParams (int argc, char** argv)
 {
+  const std::string bundle = argv[2];
+  std::string loadPath;
+  for (int arg = 3; arg < argc; ++arg)
+  {
+    const std::string flag = argv[arg];
+    if (flag == "--load-state")
+      loadPath = nextValue (argc, argv, arg, flag.c_str ());
+    else
+      return usage (("unknown flag '" + flag + "'").c_str ());
+  }
   harness::Plugin plugin (bundle);
+  if (!loadPath.empty ())
+    plugin.loadState (loadPath);  // the TSV then lists the values as loaded
   for (const auto& p : plugin.params ())
     std::printf ("%u\t%s\t%.17g\t%.17g\n", p.id, p.title.c_str (), p.normalized, p.plain);
   return 0;
@@ -325,8 +337,8 @@ int main (int argc, char** argv)
   {
     if (command == "info" && argc == 3)
       return cmdInfo (argv[2]);
-    if (command == "params" && argc == 3)
-      return cmdParams (argv[2]);
+    if (command == "params" && argc >= 3)
+      return cmdParams (argc, argv);
     if (command == "render" && argc >= 4)
       return cmdRender (argc, argv);
     if (command == "stats" && argc == 3)

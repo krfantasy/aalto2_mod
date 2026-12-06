@@ -200,13 +200,7 @@ Plugin::Plugin (const std::string& bundle) : impl_ (new Impl)
       impl_->controller = factory.createInstance<IEditController> (VST3::UID (controllerCID));
     if (!impl_->controller)
       fail ("no edit controller for '" + bundle + "'");
-    if (auto plugBase = U::cast<IPluginBase> (impl_->controller))
-      expectOk (plugBase->initialize (&impl_->hostApp), "controller initialize");
-    else
-      fail ("the controller does not implement IPluginBase");
-  }
-  if (!controllerIsComponent)
-  {
+    // The controller's single initialize: the component is already running.
     if (auto plugBase = U::cast<IPluginBase> (impl_->controller))
       expectOk (plugBase->initialize (&impl_->hostApp), "controller initialize");
     else

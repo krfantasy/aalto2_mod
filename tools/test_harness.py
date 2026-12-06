@@ -72,6 +72,16 @@ class HarnessTests(unittest.TestCase):
         self.assertGreater(h.stats(note57)["peak"], 0.05)
         self.assertGreater(h.stats(pitchy)["peak"], 0.05)
 
+    def test_params_load_state_reports_saved_values(self):
+        """Task 6 reads loaded values: after a render that automated osc/index to 0.5
+        and saved the state, `params --load-state` lists that value."""
+        state = self.tmp("state.bin")
+        h.render(self.bundle, self.tmp("state.wav"), "--seconds", "0.1",
+                 "--norm", "osc/index=0.5", "--save-state", str(state))
+        rows = h.params(self.bundle, "--load-state", str(state))
+        index = [r for r in rows if r["title"] == "osc/index"][0]
+        self.assertAlmostEqual(index["normalized"], 0.5, places=6)
+
 
 if __name__ == "__main__":
     unittest.main()
