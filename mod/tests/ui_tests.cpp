@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -620,6 +621,14 @@ constexpr const char* kWidgetNames[3] = {"osc-fm", "osc-am", "osc-timbre-mod"};
 constexpr const char* kLabelTexts[3] = {"fm", "am", "timbre"};
 constexpr const char* kParamNames[3] = {"osc/fm", "osc/am", "osc/timbre_mod"};
 
+// The toggle lines for the oscillator section at (0, 4.5), one per toggle, with the
+// bounds each was given and its parameter.
+std::string toggleLines() {
+  return "toggle osc-fm bounds=[1.055 6.465 0.29 0.23] param=osc/fm\n"
+         "toggle osc-am bounds=[1.355 6.465 0.29 0.23] param=osc/am\n"
+         "toggle osc-timbre-mod bounds=[1.655 6.465 0.29 0.23] param=osc/timbre_mod\n";
+}
+
 TEST(addOscToggles_adds_three_toggles_and_their_labels_to_the_panel) {
   using namespace aalto2mod::ml;
   const Api api = fakeApi();
@@ -645,7 +654,7 @@ TEST(addOscToggles_adds_three_toggles_and_their_labels_to_the_panel) {
     CHECK(isPath(call.values[0].name, "bounds"));
     // The click rectangle, moved into the section at y 4.5.
     CHECK(holdsFloats(call.values[0].value,
-                      {1.055f + 0.3f * float(i), 6.35f, 0.29f, 0.32f}));
+                      {1.055f + 0.3f * float(i), 6.465f, 0.29f, 0.23f}));
     CHECK(isPath(call.values[1].name, "size"));
     CHECK(holdsFloats(call.values[1].value, {0.125f}));
     CHECK(isPath(call.values[2].name, "color"));
@@ -656,9 +665,9 @@ TEST(addOscToggles_adds_three_toggles_and_their_labels_to_the_panel) {
     CHECK(holdsText(call.values[4].value, kParamNames[i]));
   }
 
-  // One label per toggle through the plugin's own function: on the toggle's x, asked
-  // for 0.06 above where its text centre belongs, and with no colour path, so that the
-  // view's NameMaker names it like the stock ones.
+  // One caption per toggle through the plugin's own function: on the toggle's x, asked
+  // for 0.06 above where the centre of its bounds belongs, and with no colour path, so
+  // that the view's NameMaker names it like the stock ones.
   CHECK_EQ(fakeLabelCalls().size(), size_t{3});
   for (size_t i = 0; i < 3; ++i) {
     const LabelCall& call = fakeLabelCalls()[i];
@@ -666,7 +675,7 @@ TEST(addOscToggles_adds_three_toggles_and_their_labels_to_the_panel) {
     CHECK_EQ(call.text, std::string(kLabelTexts[i]));
     CHECK_NEAR(call.size, 0.125f, 1e-6f);
     CHECK_NEAR(call.x, 1.2f + 0.3f * float(i), 1e-6f);
-    CHECK_NEAR(call.y, 4.5f + 1.92f - 0.06f, 1e-6f);
+    CHECK_NEAR(call.y, 4.5f + 2.245f - 0.06f, 1e-6f);
     // The ml::Vec2 the plugin expects: __ZTVN2ml4Vec2E + 0x10 in its vptr — unslid,
     // no plugin being loaded here — and zero in the eight bytes addControlLabel
     // does not read.
@@ -687,11 +696,7 @@ TEST(addOscToggles_adds_three_toggles_and_their_labels_to_the_panel) {
   }
 
   // One line per toggle, with the bounds it was given and its parameter.
-  CHECK_EQ(joined(lines.lines()),
-           std::string("toggle osc-fm bounds=[1.055 6.35 0.29 0.32] param=osc/fm\n"
-                       "toggle osc-am bounds=[1.355 6.35 0.29 0.32] param=osc/am\n"
-                       "toggle osc-timbre-mod bounds=[1.655 6.35 0.29 0.32] "
-                       "param=osc/timbre_mod\n"));
+  CHECK_EQ(joined(lines.lines()), toggleLines());
 }
 
 TEST(addOscToggles_places_everything_from_the_top_left_corner_of_the_section) {
@@ -707,13 +712,13 @@ TEST(addOscToggles_places_everything_from_the_top_left_corner_of_the_section) {
 
   aalto2mod::addOscToggles(api, view.view(), rect.self(), lines.sink());
 
-  // The first toggle's rectangle and label point, both moved by the section's origin.
+  // The first toggle's rectangle and caption point, both moved by the section's origin.
   CHECK_EQ(fakeToggleCalls().size(), size_t{3});
-  CHECK(holdsFloats(fakeToggleCalls()[0].values[0].value, {3.055f, 2.85f, 0.29f, 0.32f}));
+  CHECK(holdsFloats(fakeToggleCalls()[0].values[0].value, {3.055f, 2.965f, 0.29f, 0.23f}));
   CHECK_EQ(fakeLabelCalls().size(), size_t{3});
   CHECK_NEAR(fakeLabelCalls()[0].x, 3.2f, 1e-6f);
-  CHECK_NEAR(fakeLabelCalls()[0].y, 1.f + 1.92f - 0.06f, 1e-6f);
-  CHECK_EQ(lines.lines().front(), std::string("toggle osc-fm bounds=[3.055 2.85 0.29 0.32] "
+  CHECK_NEAR(fakeLabelCalls()[0].y, 1.f + 2.245f - 0.06f, 1e-6f);
+  CHECK_EQ(lines.lines().front(), std::string("toggle osc-fm bounds=[3.055 2.965 0.29 0.23] "
                                               "param=osc/fm"));
 }
 
@@ -745,77 +750,182 @@ void checkRect(const aalto2mod::Rect& rect, float x, float y, float w, float h) 
   CHECK_NEAR(rect.h, h, 1e-6f);
 }
 
-TEST(toggleRect_is_centred_on_the_toggle_and_covers_its_label_and_its_square) {
+TEST(toggleRect_is_centred_on_the_toggle_and_holds_its_square) {
   using aalto2mod::OscToggleLayout;
-  // Round numbers: labels 0.125 tall with their text centre on y 1.9, squares of 0.125
-  // with their centre on y 2.1, click rectangles 0.3 by 0.4.
-  const OscToggleLayout even{{1., 2., 3.}, 1.9, 2.1, 0.125, 0.125, 0.3, 0.4};
+  // Round numbers: squares of 0.125 with their centre on y 2.1, click rectangles 0.3 by
+  // 0.24 around them, captions below.
+  const OscToggleLayout even{{1., 2., 3.}, 2.4, 2.1, 0.125, 0.125, 0.3, 0.24};
 
-  // The label runs from y 1.8375 to 1.9625 and the square from 2.0375 to 2.1625. The
-  // rectangle is centred on the two together, y 2.0, and on each toggle's x.
-  checkRect(aalto2mod::toggleRect(even, 0), 0.85f, 1.8f, 0.3f, 0.4f);
-  checkRect(aalto2mod::toggleRect(even, 1), 1.85f, 1.8f, 0.3f, 0.4f);
-  checkRect(aalto2mod::toggleRect(even, 2), 2.85f, 1.8f, 0.3f, 0.4f);
+  // Each rectangle is centred on its square's centre, y 1.98 to 2.22, and on the
+  // toggle's x.
+  checkRect(aalto2mod::toggleRect(even, 0), 0.85f, 1.98f, 0.3f, 0.24f);
+  checkRect(aalto2mod::toggleRect(even, 1), 1.85f, 1.98f, 0.3f, 0.24f);
+  checkRect(aalto2mod::toggleRect(even, 2), 2.85f, 1.98f, 0.3f, 0.24f);
 
-  // The centre is measured from the label's top and the square's bottom, not between
-  // their centres: with a smaller label and a bigger square the two differ.
-  const OscToggleLayout uneven{{1.5, 2., 2.5}, 1.9, 2.2, 0.2, 0.1, 0.24, 0.5};
-  // The label ends at 1.85 and the square at 2.3: the centre is 2.075, not 2.05.
-  checkRect(aalto2mod::toggleRect(uneven, 0), 1.38f, 1.825f, 0.24f, 0.5f);
+  // The caption is no part of it: moving the caption, or changing its size, moves
+  // nothing.
+  OscToggleLayout captionMoved = even;
+  captionMoved.labelY = 2.7;
+  captionMoved.labelTextSize = 0.1;
+  checkRect(aalto2mod::toggleRect(captionMoved, 1), 1.85f, 1.98f, 0.3f, 0.24f);
 
   // An edge comes out as the decimal it is computed from, rounded once — the section's
   // origin included, where one is given.
-  const OscToggleLayout placed{{1.2, 1.5, 1.8}, 1.92, 2.1, 0.125, 0.125, 0.29, 0.32};
-  checkRect(aalto2mod::toggleRect(placed, 0), 1.055f, 1.85f, 0.29f, 0.32f);
-  checkRect(aalto2mod::toggleRect(placed, 0, 2., 1.), 3.055f, 2.85f, 0.29f, 0.32f);
+  const OscToggleLayout placed{{1.2, 1.5, 1.8}, 2.245, 2.08, 0.125, 0.125, 0.29, 0.23};
+  checkRect(aalto2mod::toggleRect(placed, 0), 1.055f, 1.965f, 0.29f, 0.23f);
+  checkRect(aalto2mod::toggleRect(placed, 0, 2., 1.), 3.055f, 2.965f, 0.29f, 0.23f);
 }
 
-TEST(kOscToggleLayout_keeps_the_toggles_clear_of_what_surrounds_the_strip) {
+TEST(kOscToggleLayout_fits_the_toggles_between_the_bracket_line_and_the_title) {
   using aalto2mod::kOscToggleLayout;
-  const double textHalf = kOscToggleLayout.labelTextSize / 2;
   const double squareHalf = kOscToggleLayout.toggleSize / 2;
-  // What the probe measured around the strip, in cells from the top of the oscillator
-  // section: the mod index dial's bounds end at y 6.337 between x 1.1875 and 1.8125,
-  // the panel title's start at y 6.68.
+  // What a capture of the editor measured, in cells from the top of the oscillator
+  // section: the bracket line at y 1.931; the bounds of the two flanking dials ending
+  // at 1.962 and of the mod index dial at 1.837; the capitals of MODULATOR and CARRIER
+  // from 2.05 to 2.146; the text of the title starting at 2.394.
+  const double bracketLine = 1.931;
+  const double flankingDialsBottom = 1.962;
   const double indexDialBottom = 1.837;
-  const double titleTop = 2.18;
+  const double capitalsTop = 2.05;
+  const double capitalsBottom = 2.146;
+  const double titleTextTop = 2.394;
+  // And how the plugin draws what it is given: a square 0.05 cells below the centre of
+  // its click rectangle, a caption's lower-case body 0.055 below the centre of its
+  // bounds and 0.075 tall.
+  const double squareOffset = 0.05;
+  const double captionOffset = 0.055;
+  const double captionBody = 0.075;
 
-  // Three toggles 0.3 cells apart, between the text of MODULATOR and that of CARRIER,
-  // with the sizes of the stock labels and squares.
+  // Three toggles 0.3 cells apart, between MODULATOR and CARRIER, with the sizes of the
+  // stock labels and squares.
   CHECK_NEAR(kOscToggleLayout.centerX[0], 1.2, 1e-9);
   CHECK_NEAR(kOscToggleLayout.centerX[1], 1.5, 1e-9);
   CHECK_NEAR(kOscToggleLayout.centerX[2], 1.8, 1e-9);
+  CHECK_NEAR(kOscToggleLayout.labelY, 2.245, 1e-9);
+  CHECK_NEAR(kOscToggleLayout.toggleY, 2.08, 1e-9);
   CHECK_NEAR(kOscToggleLayout.labelTextSize, 0.125, 1e-9);
   CHECK_NEAR(kOscToggleLayout.toggleSize, 0.125, 1e-9);
   CHECK_NEAR(kOscToggleLayout.clickW, 0.29, 1e-9);
-  CHECK_NEAR(kOscToggleLayout.clickH, 0.32, 1e-9);
+  CHECK_NEAR(kOscToggleLayout.clickH, 0.23, 1e-9);
 
-  // The label is 0.18 above the square — the stock labels 0.19 — and its top lies
-  // below the mod index dial's bounds; the square ends above the title's.
-  CHECK_NEAR(kOscToggleLayout.toggleY - kOscToggleLayout.labelY, 0.18, 1e-9);
-  CHECK(kOscToggleLayout.labelY - textHalf >= indexDialBottom);
-  CHECK(kOscToggleLayout.toggleY + squareHalf <= titleTop);
+  // As drawn, the square takes the row of the capitals and the caption hangs below it,
+  // above the title's text.
+  const double squareTop = kOscToggleLayout.toggleY + squareOffset - squareHalf;
+  const double squareBottom = kOscToggleLayout.toggleY + squareOffset + squareHalf;
+  const double captionTop = kOscToggleLayout.labelY + captionOffset - captionBody / 2;
+  const double captionBottom = kOscToggleLayout.labelY + captionOffset + captionBody / 2;
+  CHECK(squareTop >= capitalsTop);
+  CHECK(squareTop <= capitalsBottom);
+  CHECK(captionTop >= squareBottom);
+  CHECK(captionBottom <= titleTextTop);
 
-  // Every click rectangle holds its own label and square, stays between the dial
-  // above and the title below, and stops short of its neighbours'.
+  // Every click rectangle lies below the bracket line and below the bounds of the dials
+  // above and beside it, holds its whole square as drawn, and stops short of its
+  // neighbours'.
   for (int i = 0; i < 3; ++i) {
     const aalto2mod::Rect rect = aalto2mod::toggleRect(kOscToggleLayout, i);
     const double cx = kOscToggleLayout.centerX[i];
-    const bool insideX = rect.x <= cx - squareHalf && cx + squareHalf <= rect.x + rect.w;
-    const bool labelInsideY =
-        rect.y <= kOscToggleLayout.labelY - textHalf &&
-        kOscToggleLayout.labelY + textHalf <= rect.y + rect.h;
-    const bool squareInsideY =
-        rect.y <= kOscToggleLayout.toggleY - squareHalf &&
-        kOscToggleLayout.toggleY + squareHalf <= rect.y + rect.h;
-    CHECK(insideX);
-    CHECK(labelInsideY);
-    CHECK(squareInsideY);
+    CHECK(rect.y >= bracketLine);
+    CHECK(rect.y >= flankingDialsBottom);
     CHECK(rect.y >= indexDialBottom);
-    CHECK(rect.y + rect.h <= titleTop);
+    CHECK(rect.y <= squareTop && squareBottom <= rect.y + rect.h);
+    CHECK(rect.x <= cx - squareHalf && cx + squareHalf <= rect.x + rect.w);
     if (i > 0) {
       const aalto2mod::Rect left = aalto2mod::toggleRect(kOscToggleLayout, i - 1);
       CHECK(left.x + left.w <= rect.x);
     }
   }
+
+  // By the widths the same capture measured — fm 1.135 to 1.26, am 1.42 to 1.56, timbre
+  // 1.63 to 1.96 — the captions stay clear of one another, of MODULATOR, which ends at
+  // 1.025, and of CARRIER, which starts at 2.08.
+  const double captionHalf[3] = {0.0625, 0.07, 0.165};
+  for (int i = 0; i < 3; ++i) {
+    const double left = kOscToggleLayout.centerX[i] - captionHalf[i];
+    const double right = kOscToggleLayout.centerX[i] + captionHalf[i];
+    CHECK(left >= 1.025);
+    CHECK(right <= 2.08);
+    if (i > 0) {
+      CHECK(left >= kOscToggleLayout.centerX[i - 1] + captionHalf[i - 1]);
+    }
+  }
+}
+
+// ---- the hook's two steps ---------------------------------------------------------------------
+
+// The probe's two lines for the oscillator section at (0, 4.5), with the view's floats
+// as the editor has them.
+std::string probeLines() {
+  return "osc-ui section: x=0 y=4.5 w=3 h=2.5 cells\n"
+         "osc-ui view: toggleBoundsW=0.46 toggleBoundsH=0.424 toggleSize=0.125 labelW=0.5 "
+         "labelH=0.125 labelOffsetX=0 labelOffsetY=0.06\n";
+}
+
+// The oscillator section and a view with the plugin's floats and two collections, as
+// the hook finds them.
+class FakePanel {
+ public:
+  FakePanel() : view_(toggles_.collection(), labels_.collection()) {
+    view_.setGeometry(0.46f, 0.424f, 0.125f, 0.5f, 0.125f, 0.f, 0.06f);
+  }
+  void* view() { return view_.view(); }
+  const void* rect() const { return rect_.self(); }
+
+ private:
+  FakeCollection toggles_{{-1, -1}};
+  FakeCollection labels_{{-1, -1}};
+  FakeView view_;
+  const FakeRect rect_{0.f, 4.5f, 3.f, 2.5f};
+};
+
+TEST(logOscPanelAndAddToggles_logs_the_panel_then_adds_the_toggles) {
+  using namespace aalto2mod::ml;
+  // AALTO2MOD_UI_PROBE is not set when the flag is read: the widget dump stays off.
+  unsetenv("AALTO2MOD_UI_PROBE");
+  aalto2mod::readUiProbeFlag();
+  FakePanel panel;
+  Lines lines;
+
+  aalto2mod::logOscPanelAndAddToggles(fakeApi(), panel.view(), panel.rect(), lines.sink());
+
+  // The probe's two lines, then one per toggle, and nothing about a failure.
+  CHECK_EQ(joined(lines.lines()), probeLines() + toggleLines());
+}
+
+TEST(logOscPanelAndAddToggles_names_the_step_that_failed_and_still_runs_the_other) {
+  using namespace aalto2mod::ml;
+  FakePanel panel;
+
+  // The plugin throws while a toggle is added. The probe's lines are all there, one
+  // line names the step that failed, and the probe is not blamed for it.
+  Api api = fakeApi();
+  api.addUniqueToggle = [](void*, Path, std::initializer_list<NamedValue>) {
+    throw std::runtime_error("the plugin could not add the toggle");
+  };
+  Lines lines;
+  aalto2mod::logOscPanelAndAddToggles(api, panel.view(), panel.rect(), lines.sink());
+  CHECK_EQ(joined(lines.lines()),
+           probeLines() + "onOscWidgets: failed to add the FM, AM and timbre toggles\n");
+
+  // The probe throws while it dumps the widgets, the UI probe being on. Its own line
+  // says so, and the toggles are still added.
+  setenv("AALTO2MOD_UI_PROBE", "1", 1);
+  aalto2mod::readUiProbeFlag();
+  Api throwingLookup = fakeApi();
+  throwingLookup.treeValueAt = [](const void*, Path) -> const Value* {
+    throw std::runtime_error("the plugin could not read the widget");
+  };
+  clearFakeCalls();
+  Lines dump;
+  aalto2mod::logOscPanelAndAddToggles(throwingLookup, panel.view(), panel.rect(),
+                                      dump.sink());
+  CHECK_EQ(joined(dump.lines()), probeLines() +
+                                      "onOscWidgets: failed to read the oscillator panel's "
+                                      "geometry\n" +
+                                      toggleLines());
+  CHECK_EQ(fakeToggleCalls().size(), size_t{3});
+
+  // The tests that follow expect the dump to be off.
+  unsetenv("AALTO2MOD_UI_PROBE");
+  aalto2mod::readUiProbeFlag();
 }

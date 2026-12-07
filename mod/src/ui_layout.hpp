@@ -29,21 +29,33 @@ struct Rect {
 };
 
 // What AaltoSynthView::addControlLabel adds to the point it is handed before it centres
-// a label on it: the y of the two floats at view + 0xeb0 (0x59564), which measures 0.06
-// (docs/ui-geometry.md). A label whose text centre belongs at y is asked for at
-// y - kControlLabelOffsetY.
+// a label's bounds on it: the y of the two floats at view + 0xeb0 (0x59564), which
+// measures 0.06 (docs/ui-geometry.md). A label whose bounds centre belongs at y is
+// asked for at y - kControlLabelOffsetY.
 constexpr double kControlLabelOffsetY = 0.06;
 
-// One label above one square for each of the three toggles, under the mod index dial
-// and between the MODULATOR and CARRIER labels. Additions only: no stock widget moves.
+// One square in the row of the MODULATOR and CARRIER capitals, with its caption below
+// it, for each of the three toggles. Additions only: no stock widget moves.
 //
-// - centerX: the x of a toggle's label and of its square, from left to right.
-// - labelY: the y of the centre of the label's text.
-// - toggleY: the y of the centre of the square.
+// The caption is below the square, the other way round from the stock toggles, whose
+// captions sit above theirs. The panel has a bracket line at y 1.931, a thin image one
+// pixel thick from x 0.6 to 2.6, which leaves no room above the squares; and the panel
+// prints the title of a section below its content, so a caption under a square goes
+// with the panel.
+//
+// - centerX: the x of a toggle's square and of its caption, from left to right.
+// - toggleY: the y of the centre of the click rectangle. The square is drawn inside it.
+// - labelY: the y of the centre of the caption's bounds.
 // - toggleSize: the side of the square, the toggle's `size` property.
-// - labelTextSize: the text size of the label, which is also the height of its bounds.
-// - clickW, clickH: the size of the toggle's `bounds`, its click rectangle, which holds
-//   the label and the square.
+// - labelTextSize: the text size of the caption, which is also the height of its bounds.
+// - clickW, clickH: the size of the click rectangle, the toggle's `bounds`, centred on
+//   (centerX, toggleY). It holds the square; the caption lies outside it, so a click on
+//   the caption does nothing.
+//
+// What the plugin draws is a little below what it is given: a square about 0.05 cells
+// below the centre of its click rectangle, and the body of a caption about 0.055 below
+// the centre of its bounds (docs/ui-geometry.md). The table is chosen with that in
+// mind.
 struct OscToggleLayout {
   double centerX[kOscToggleCount];
   double labelY;
@@ -66,15 +78,13 @@ inline float cellValue(double value) {
 // top-left corner; given the section's x and y it is what the plugin is handed, in the
 // grid's cells.
 //
-// The rectangle is of the table's size, centred on centerX[i] and on the stretch from
-// the top of the label to the bottom of the square. With kOscToggleLayout that stretch
-// is y 1.8575 to 2.1625, so the rectangle runs from toggleY - 0.25 to toggleY + 0.07.
+// The rectangle is of the table's size and centred on (centerX[i], toggleY). With
+// kOscToggleLayout it runs from y 1.965 to 2.195 and holds the square as it is drawn,
+// from 2.0675 to 2.1925.
 inline Rect toggleRect(const OscToggleLayout& layout, int i, double originX = 0.,
                        double originY = 0.) {
-  const double textTop = layout.labelY - layout.labelTextSize / 2.;
-  const double squareBottom = layout.toggleY + layout.toggleSize / 2.;
   return {cellValue(originX + layout.centerX[i] - layout.clickW / 2.),
-          cellValue(originY + (textTop + squareBottom) / 2. - layout.clickH / 2.),
+          cellValue(originY + layout.toggleY - layout.clickH / 2.),
           cellValue(layout.clickW), cellValue(layout.clickH)};
 }
 

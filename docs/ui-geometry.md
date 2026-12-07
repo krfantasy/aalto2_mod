@@ -1,7 +1,8 @@
 # Oscillator panel geometry
 
-What the osc-ui probe measured in the editor host, and the layout of the FM, AM and
-timbre toggles placed by it. Both run at the end of
+What the osc-ui probe measured in the editor host, what a capture of the editor window
+measured on top of it, and the layout of the FM, AM and timbre toggles placed by it. The
+probe and the placement run at the end of
 `AaltoSynthView::makeOscWidgets`, once per plugin instance, after every stock widget of
 the panel exists: the probe reads the panel, then `addOscToggles` adds the three
 toggles.
@@ -55,7 +56,7 @@ only. What the toggles were given is in the `toggle` lines (below).
   height unchanged (0x5bf0c, 0x5bf10). The float at `+ 0x1028` is the `size` those
   toggles are given.
 
-## What was measured
+## What the probe measured
 
 The oscillator section is `Rect(0, 4.5, 3, 2.5)` cells. The two labels, in the
 collection at `+ 0x218`:
@@ -90,63 +91,93 @@ same dump:
 - Below y 6.462 the whole width of the strip is free: 1.125 cells, 90 px, over 0.218
   cells, 17.4 px. The `MODULATOR` and `CARRIER` row lies in this band.
 
-The bracket above the labels is not in the dump, and where exactly it is was not
-measured. The probe lists only widgets with a text or a param; `makeOscWidgets` also
-puts things with neither into the same collection as the labels — three SVG images and
-the lines `addLineLight` adds. That the bracket is one of these, and its place, is an
-inference from the picture of the panel.
+The probe lists only widgets with a text or a param. `makeOscWidgets` also puts things
+with neither into the same collection as the labels — three SVG images and the lines
+`addLineLight` adds — and none of them is in the dump.
+
+## What a capture of the window measured
+
+The probe cannot see what is drawn. These numbers come from a capture of the host
+window at native resolution, read in cells of 80 px from the top-left corner of the
+oscillator section:
+
+| What | Cells |
+|---|---|
+| The bracket line | y 1.931, one pixel thick, from x 0.6 to 2.6 |
+| The text of the title, `COMPLEX OSCILLATOR` | starts at y 2.394; its bounds start at 2.18, the text sits low in them |
+| The capitals of `MODULATOR` and `CARRIER` | y 2.05 to 2.146; `MODULATOR` ends at x 1.025 and `CARRIER` starts at x 2.08 |
+| The drawn bottom of the mod index dial | y 1.81; its bounds end at 1.837 |
+
+- The bracket line is a thin image, one of the widgets the probe cannot list. It runs
+  across the panel where the first layout put its captions, which were drawn from
+  1.9375 to 2.0125: right on the line.
+- Below the line the panel is empty down to the text of the title: 0.463 cells, 37 px.
+  That is more room than the bounds of the title suggest.
+
+**How the plugin draws what it is given.** Two offsets show on the capture, and every
+vertical number of the layout below is chosen with them:
+
+- A toggle's square is drawn about 0.05 cells below the centre of its click rectangle.
+  The stock `seq/host` has the centre of its bounds at 1.25 and its square drawn at
+  1.30.
+- The body of a caption — its lower-case letters, 0.075 tall — is centred about 0.055
+  cells below the centre of the caption's bounds. Capitals are centred about 0.04 below
+  it: the bounds of `MODULATOR` are centred at 2.06 and its capitals are drawn from
+  2.05 to 2.146.
+
+Where the two offsets come from was not read. `ToggleButton::draw` computes the
+square's corner as the centre of the bounds less half the side (0xf1c50–0xf1c68).
 
 ## The layout of the three toggles
 
 `addOscToggles` adds the three toggles after the probe has run, as additions only: no
 stock widget is moved or changed. Each toggle is a `ToggleButton` with the five
-properties of the stock ones, and its label a `TextLabel` above it, made by the plugin's
-own `addControlLabel`. `kOscToggleLayout` in `mod/src/ui_layout.hpp` holds every
-number, in cells counted from the top-left corner of the oscillator section; the
-table is in double and each edge is rounded to the plugin's float once.
+properties of the stock ones, and its caption a `TextLabel` from the plugin's own
+`addControlLabel`. `kOscToggleLayout` in `mod/src/ui_layout.hpp` holds every number, in
+cells counted from the top-left corner of the oscillator section; the table is in
+double and each edge is rounded to the plugin's float once.
 
-| Value | Cells | Pixels at 80 px | What it is, and what it keeps clear of |
+**The square takes the row of the `MODULATOR` and `CARRIER` capitals, and the caption
+goes below it.** The stock toggles carry their captions above their squares. Here the
+bracket line at y 1.931 leaves no room above the squares — the first layout drew its
+captions from 1.9375 to 2.0125, on the line — and the panel prints the title of a
+section below its content, so a caption under a square is in keeping with the panel.
+
+| Value | Cells | Pixels at 80 px | What it is, and where it lands as drawn |
 |---|---|---|---|
-| `centerX[0..2]` | 1.20, 1.50, 1.80 | 96, 120, 144 | The x of each toggle's label and square: three 0.3 apart, in the stretch between the visible text of `MODULATOR` (ending near x 1.05) and of `CARRIER` (starting near x 2.06). Those two edges are read from the picture, not measured |
-| `labelY` | 1.92 | 153.6 | The centre of the label's text. Its top, 1.8575, is 0.0205 below the mod index dial's bounds, which end at 1.837 |
-| `toggleY` | 2.10 | 168 | The centre of the square, 0.18 below the label's centre. The stock labels sit 0.19 above their squares in the sequencer and the input section. The square ends at 2.1625, 0.0175 above the title's bounds, which start at 2.18 |
+| `centerX[0..2]` | 1.20, 1.50, 1.80 | 96, 120, 144 | The x of each square and caption, 0.3 apart. `MODULATOR` ends at x 1.025 and `CARRIER` starts at 2.08. The captions, as drawn, run x 1.135 … 1.26, 1.42 … 1.56 and 1.63 … 1.96: they touch neither one another nor the two capitals |
+| `toggleY` | 2.08 | 166.4 | The centre of the click rectangle. The square is drawn from y 2.0675 to 2.1925: in the row of the capitals, 2.05 to 2.146, and 0.1365 below the bracket line, 11 px |
+| `labelY` | 2.245 | 179.6 | The centre of the caption's bounds. The caption's body is drawn from y 2.2625 to 2.3375: 0.07 below the square, 5.6 px, and 0.0565 above the text of the title, 4.5 px |
 | `toggleSize` | 0.125 | 10 | The side of the square: the stock value |
 | `labelTextSize` | 0.125 | 10 | The text size of `MODULATOR` and `CARRIER`, and the height of their bounds |
-| `clickW`, `clickH` | 0.29, 0.32 | 23.2, 25.6 | The click rectangle, y 1.85 to 2.17: 0.013 below the index dial's bounds, 0.01 above the title's, and 0.01 short of each neighbour |
+| `clickW`, `clickH` | 0.29, 0.23 | 23.2, 18.4 | The click rectangle, y 1.965 to 2.195: below the bracket line and below the bounds of the flanking dials, which end at 1.962, and 0.01 short of each neighbour |
 
-The stock order is kept, the label above the square, but not the stock hit rectangle:
-0.46 by 0.424 does not fit in a strip 1.125 wide and only 0.343 tall under the dial.
-The three hit rectangles side by side take 0.87 of the strip's width.
+The click rectangle is centred on the square and holds it as it is drawn. The caption
+lies outside it, so a click on the caption does nothing: the square is drawn at the
+centre of whatever rectangle the toggle is given, so the rectangle cannot be stretched
+towards the caption. The rectangle's bottom, 2.195, is 0.015 into the bounds of the
+title, which are empty there — the title's text starts at 2.394. The stock hit
+rectangle, 0.46 by 0.424, does not fit: three side by side are 1.38 cells wide, more
+than the 1.125 between `MODULATOR` and `CARRIER`.
 
 **What each toggle is given**, all in cells:
 
-| Toggle | Widget name | Label | Parameter | Click rectangle, its `bounds` | Square | Label text centre |
+| Toggle | Widget name | Caption | Parameter | Click rectangle, its `bounds` | Square as drawn | Caption asked for at |
 |---|---|---|---|---|---|---|
-| FM | `osc-fm` | `fm` | `osc/fm` | [1.055 1.85 0.29 0.32] | centre (1.20, 2.10) | (1.20, 1.92) |
-| AM | `osc-am` | `am` | `osc/am` | [1.355 1.85 0.29 0.32] | centre (1.50, 2.10) | (1.50, 1.92) |
-| Timbre | `osc-timbre-mod` | `timbre` | `osc/timbre_mod` | [1.655 1.85 0.29 0.32] | centre (1.80, 2.10) | (1.80, 1.92) |
+| FM | `osc-fm` | `fm` | `osc/fm` | [1.055 1.965 0.29 0.23] | centre (1.20, 2.13), 0.125 | (1.20, 2.185) |
+| AM | `osc-am` | `am` | `osc/am` | [1.355 1.965 0.29 0.23] | centre (1.50, 2.13), 0.125 | (1.50, 2.185) |
+| Timbre | `osc-timbre-mod` | `timbre` | `osc/timbre_mod` | [1.655 1.965 0.29 0.23] | centre (1.80, 2.13), 0.125 | (1.80, 2.185) |
 
-- The click rectangle is centred on the toggle's x and on the stretch from the top of
-  the label to the bottom of the square, so that it covers both.
-- The label is asked for at (x, 1.86): `addControlLabel` adds 0.06 to the point it is
-  given (the float at `view + 0xeb4`) before it centres a label there, so the text
-  centre lands at 1.92. A label's bounds are 0.5 by 0.125 whatever its text.
+- The square's centre is 0.05 below the centre of its rectangle, hence 2.13.
+- The caption is asked for at y 2.185: `addControlLabel` adds 0.06 to the point it is
+  given (the float at `view + 0xeb4`) before it centres a label's bounds there, so the
+  centre of the bounds lands at 2.245. A label's bounds are 0.5 by 0.125 whatever its
+  text.
 - The toggle's `color` and `indicator` are the two colours of the carrier's dials,
   `osc_carrier_color` and `osc_carrier_indicator_color`.
 - Everything is moved by the section's origin before it is handed to the plugin; the
   oscillator section is at (0, 4.5), so the first rectangle reaches the plugin as
-  [1.055 6.35 0.29 0.32].
-
-These are the starting values, to be adjusted now that the toggles can be seen in the
-editor. Two things the numbers leave open:
-
-- The outer upper corners of the `fm` and `timbre` rectangles lie inside the bounds of
-  the ratio and the pitch dials: x 1.055 … 1.125 and 1.875 … 1.945 over
-  y 1.85 … 1.962, 0.07 by 0.112 cells, 5.6 by 9 px. Which of the two widgets takes a
-  click there depends on the order the plugin tries widgets in, which was not read.
-- The labels' bounds overlap one another by 0.2 cells. Whether the texts touch depends
-  on how wide `timbre` is set next to `am`, 0.3 cells away: the probe cannot see a
-  text's width.
+  [1.055 6.465 0.29 0.23].
 
 ## The toggle lines in the log
 
@@ -154,12 +185,15 @@ One line per toggle, with the bounds it was given in the grid's cells and its
 parameter:
 
 ```
-toggle osc-fm bounds=[1.055 6.35 0.29 0.32] param=osc/fm
-toggle osc-am bounds=[1.355 6.35 0.29 0.32] param=osc/am
-toggle osc-timbre-mod bounds=[1.655 6.35 0.29 0.32] param=osc/timbre_mod
+toggle osc-fm bounds=[1.055 6.465 0.29 0.23] param=osc/fm
+toggle osc-am bounds=[1.355 6.465 0.29 0.23] param=osc/am
+toggle osc-timbre-mod bounds=[1.655 6.465 0.29 0.23] param=osc/timbre_mod
 ```
 
-They are written without `AALTO2MOD_UI_PROBE`, like the `section` and `view` lines.
+They are written without `AALTO2MOD_UI_PROBE`, like the `section` and `view` lines. A
+step of the hook that throws is named by its own line, `onOscWidgets: failed to read
+the oscillator panel's geometry` or `onOscWidgets: failed to add the FM, AM and timbre
+toggles`; the other step still runs.
 
 ## The stock toggles
 
@@ -190,10 +224,12 @@ and comes from none of the seven call sites: it is another kind of widget.
   with the cell's pixel size cut to a whole number: side = `size` × int(px per cell)
   (0xf1c34–0xf1c48). The stock 0.125 is 10 px.
 - The square is centred in the bounds: its top-left corner is the bounds' centre less
-  half the side (0xf1c50–0xf1c68, then `nvgRect` with width = height = side).
+  half the side (0xf1c50–0xf1c68, then `nvgRect` with width = height = side). A capture
+  of the editor shows the drawn square about 0.05 cells below that centre ("What a
+  capture of the window measured").
 - A toggle without a `size` property draws with 0.1 (0xf189c). No stock toggle lacks
   one, so 0.1 is a fallback, not a stock value.
 - `ToggleButton::draw` draws no text. The stock labels are separate `TextLabel`s, 0.5 ×
-  0.125 cells, with the toggle's centre x and their centre 0.19 cells above the square's
-  (15.2 px) in the sequencer and the input section, 0.23 cells (18.4 px) in the
-  envelopes.
+  0.125 cells, with the toggle's centre x and their centre 0.19 cells above the centre
+  of the toggle's bounds (15.2 px) in the sequencer and the input section, 0.23 cells
+  (18.4 px) in the envelopes.

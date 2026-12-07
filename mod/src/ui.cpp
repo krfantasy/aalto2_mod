@@ -21,8 +21,8 @@
 //
 // Then addOscToggles adds the three toggles of the mod parameters, FM, AM and timbre,
 // each the way the stock code adds one of its own: a ToggleButton with the five
-// properties of the stock toggles, and a TextLabel above it from the plugin's own
-// addControlLabel.
+// properties of the stock toggles, and a TextLabel for its caption from the plugin's
+// own addControlLabel.
 
 namespace aalto2mod {
 namespace {
@@ -124,23 +124,23 @@ void dumpCollection(const ml::Api& api, const void* owner, uint32_t offset,
 
 }  // namespace
 
-// From what the probe measured in the editor host and from the picture of the panel
-// (docs/ui-geometry.md). Cells from the top-left corner of the oscillator section,
-// whose rectangle is (0, 4.5, 3, 2.5).
+// From what the probe measured in the editor host and from a capture of the editor
+// window (docs/ui-geometry.md). Cells from the top-left corner of the oscillator
+// section, whose rectangle is (0, 4.5, 3, 2.5).
 const OscToggleLayout kOscToggleLayout{
-    {1.2, 1.5, 1.8},     // centerX: three centres 0.3 apart, in the stretch between the
-                         // visible text of MODULATOR (ending near x 1.05) and that of
-                         // CARRIER (starting near x 2.06)
-    1.92,                // labelY: the label's top, 1.8575, is below the mod index
-                         // dial's bounds, which end at 1.837
-    2.1,                 // toggleY: 0.18 below the label's centre, where the stock
-                         // labels sit 0.19 above their squares; the square ends at
-                         // 2.1625, above the title's bounds, which start at 2.18
-    0.125,               // toggleSize: the side of every stock square
-    0.125,               // labelTextSize: the text size of MODULATOR and CARRIER
-    0.29, 0.32,          // clickW, clickH: the rectangle spans y 1.85 to 2.17, 0.013
-                         // below the index dial's bounds and 0.01 above the title's,
-                         // and leaves 0.01 between neighbours 0.3 apart
+    {1.2, 1.5, 1.8},  // centerX: three centres 0.3 apart, between MODULATOR, whose
+                      // text ends at x 1.025, and CARRIER, whose text starts at x 2.08
+    2.245,            // labelY: the caption's bounds centre. The caption's body is
+                      // drawn from 2.2625 to 2.3375: below the square and above the
+                      // text of the title, which starts at 2.394
+    2.08,             // toggleY: the click rectangle's centre. The square is drawn from
+                      // 2.0675 to 2.1925, in the row of the MODULATOR capitals, 2.05
+                      // to 2.146, and below the bracket line at 1.931
+    0.125,            // toggleSize: the side of every stock square
+    0.125,            // labelTextSize: the text size of MODULATOR and CARRIER
+    0.29, 0.23,       // clickW, clickH: the rectangle spans y 1.965 to 2.195, below
+                      // the bracket line and below the bounds of the flanking dials,
+                      // which end at 1.962; it leaves 0.01 between neighbours 0.3 apart
 };
 
 SectionRect readSectionRect(const void* rect) {
@@ -269,9 +269,9 @@ void makeToggleValues(const ml::Api& api,
 
 namespace {
 
-// One toggle: the name of its widget, the text of the label above it and the parameter
-// it is bound to. A stock toggle is named by one segment naming the control, as
-// "input-unison" is (makeInputWidgets, 0x5be5c); these follow that.
+// One toggle: the name of its widget, the text of the caption below it and the
+// parameter it is bound to. A stock toggle is named by one segment naming the control,
+// as "input-unison" is (makeInputWidgets, 0x5be5c); these follow that.
 struct OscToggleSpec {
   const char* widgetName;
   const char* labelText;
@@ -328,11 +328,11 @@ void addOscToggles(const ml::Api& api, void* view, const void* lev, const LogSin
       api.valueDtor(&values[k].value);
     }
 
-    // The label's text centre belongs at (centerX, labelY). The point handed over is
-    // 0.06 above it: that is what addControlLabel adds back before it centres a label
-    // (0x59564, 0x59578). The size goes along as the signature has it, though this
-    // build's addControlLabel never reads it: a label's text size comes from the view
-    // (0x595a0), and both stock labels measure 0.125.
+    // The centre of the caption's bounds belongs at (centerX, labelY). The point handed
+    // over is 0.06 above it: that is what addControlLabel adds back before it centres
+    // a label (0x59564, 0x59578). The size goes along as the signature has it, though
+    // this build's addControlLabel never reads it: a label's text size comes from the
+    // view (0x595a0), and both stock labels measure 0.125.
     const ml::Vec2 labelPoint(
         cellValue(section.x + kOscToggleLayout.centerX[i]),
         cellValue(section.y + kOscToggleLayout.labelY - kControlLabelOffsetY));
@@ -344,14 +344,29 @@ void addOscToggles(const ml::Api& api, void* view, const void* lev, const LogSin
   }
 }
 
+void logOscPanelAndAddToggles(const ml::Api& api, void* view, const void* lev,
+                              const LogSink& log) {
+  try {
+    logOscPanelGeometry(api, view, lev, log);
+  } catch (...) {
+    log("onOscWidgets: failed to read the oscillator panel's geometry");
+  }
+  try {
+    addOscToggles(api, view, lev, log);
+  } catch (...) {
+    log("onOscWidgets: failed to add the FM, AM and timbre toggles");
+  }
+}
+
 }  // namespace aalto2mod
 
+// The two steps guard themselves. This guards what is around them, so that no
+// exception ever leaves the hook for the plugin's code to find.
 extern "C" void onOscWidgets(void* view, const void* lev) {
   try {
     const auto log = [](const std::string& line) { aalto2mod::logLine(line); };
-    aalto2mod::logOscPanelGeometry(aalto2mod::ml::pluginApi(), view, lev, log);
-    aalto2mod::addOscToggles(aalto2mod::ml::pluginApi(), view, lev, log);
+    aalto2mod::logOscPanelAndAddToggles(aalto2mod::ml::pluginApi(), view, lev, log);
   } catch (...) {
-    aalto2mod::logLine("onOscWidgets: failed to read the oscillator panel's geometry");
+    aalto2mod::logLine("onOscWidgets: failed outside its two steps");
   }
 }
