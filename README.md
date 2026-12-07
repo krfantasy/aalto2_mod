@@ -39,7 +39,9 @@ timbre routes change nothing.
 - The VST3 SDK (3.7.11). Its place is per machine: `cmake/vst3sdk.local.cmake` names it
   and is never committed; without that file it is looked for at `third_party/vst3sdk`.
 
-All scripts below find the repository from their own place, so they run from any folder.
+The commands below are written as run from the repository's folder, and most of them
+are relative: change into that folder first. The scripts find the repository from their
+own place, so they also run from any folder when they are given their full path.
 
 ## Build
 
@@ -75,14 +77,16 @@ and run the install and restore scripts on temporary folders. A pass ends with
 From the repository's folder:
 
 ```sh
+cmake -S . -B build -DSMTG_ENABLE_VST3_HOSTING_EXAMPLES=ON
 cmake --build build --target editorhost
 arch -arm64 build/bin/Release/editorhost.app/Contents/MacOS/editorhost "$PWD/build/modded/Aalto 2.vst3"
 ```
 
 The VST3 SDK's editor host opens the modded editor: the toggles can be seen and clicked.
-The program stays in the foreground; stop it when done. The target exists when the build
-tree was configured with `-DSMTG_ENABLE_VST3_HOSTING_EXAMPLES=ON`. `cmake --build build
---target clean` removes the host's program; the command above makes it again.
+The program stays in the foreground; stop it when done. The `editorhost` target is not
+there by default: the first command creates it, and `tools/build.sh` and
+`tools/run_tests.sh` configure the tree again without undoing it. `cmake --build build
+--target clean` removes the host's program; the second command makes it again.
 
 ## Install
 

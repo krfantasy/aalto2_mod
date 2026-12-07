@@ -8,16 +8,22 @@
 #      is how the editor is looked at without Live (README.md, "The editor without Live")
 #   4. runs tools/run_tests.sh: the build again with its freshness guard, the C++ unit
 #      tests and the Python tests
+#   5. makes build/modded from the dylib again when the dylib is newer than it, and
+#      builds the editor host again
+#
+# Step 5 is needed because of the suite's freshness guard: when it finds a stale output
+# it cleans the tree and builds it anew, which removes the editor host's program and
+# leaves build/modded made from the dylib that stood before. The Python tests make the
+# bundle current again on their own; build/modded must not depend on their having run.
 #
 # It stops at the first failure and exits with a non-zero status.
 set -e
 cd "$(dirname "$0")/.."
 
 # The target exists when the tree was configured with the SDK's hosting examples
-# switched on (-DSMTG_ENABLE_VST3_HOSTING_EXAMPLES=ON). Its absence is not a failure
-# here. The suite's freshness guard may clean the tree, which removes the host's program
-# too, so the target is built again after the suite; the second build does nothing when
-# nothing was cleaned.
+# switched on (-DSMTG_ENABLE_VST3_HOSTING_EXAMPLES=ON), and this script's configure step
+# keeps that choice. Its absence is not a failure here. The target is built again after
+# the suite; the second build does nothing when nothing was cleaned.
 build_editor_host() {
     if cmake --build build --target help 2>/dev/null | grep -q '^\.\.\. editorhost$'; then
         cmake --build build --target editorhost
@@ -30,6 +36,7 @@ cmake --build build
 python3 tools/bundles.py
 build_editor_host
 tools/run_tests.sh
+python3 tools/bundles.py modded
 build_editor_host
 
 echo
