@@ -45,13 +45,17 @@ displaced instruction, which is that same word, and continues at "Return to".
 |---|---|---|---|---|---|
 | params | `0x8450` | `0xa94dd3f3` | `ldp x19, x20, [sp, #0xd8]` | `0x8454` | `AaltoSynth::AaltoSynth()` |
 | voice | `0x27c14` | `0x91058260` | `add x0, x19, #0x160` | `0x27c18` | `AaltoSynth::processVoice(int, Voice const&, …)` |
-| core-fm | `0x17665c` | `0x2940300d` | `ldp w13, w12, [x0]` | `0x176660` | `aalto::AaltoOscillator::processCore` |
 | core-timbre | `0x17674c` | `0x290032ad` | `stp w13, w12, [x21]` | `0x176750` | `aalto::AaltoOscillator::processCore` |
 | after-core | `0x17a66c` | `0x52800009` | `mov w9, #0` | `0x17a670` | `aalto::AaltoOscillator::operator()` |
 | osc-ui | `0x6b7dc` | `0xf85583a8` | `ldur x8, [x29, #-0xa8]` | `0x6b7e0` | `AaltoSynthView::makeOscWidgets(ml::Rect)` |
 
 Every return point is four bytes past its site. The osc-ui site is the stack-protector
 load at the single normal exit of `makeOscWidgets`; see "The osc-ui site" below.
+
+There are five hook sites. The site `0x17665c` in `AaltoOscillator::processCore`, first
+taken for the FM gate, is not one: the gate is the voice hook's work, which zeroes the
+oscillator's index row before the oscillator is called. (Corrected on 2026-12-08: this
+table listed that site as a sixth hook.)
 
 ## Plugin functions called by absolute address
 
@@ -135,7 +139,8 @@ Calling convention, as it matters for the mod:
 **`AaltoSynth`.**
 
 - `AaltoSynth + 0x28` is the `ParameterStore`. The constructor passes `this + 0x28` to
-  `setParameterInfo` (`0x84c8`) and to `setDefaults` (`0x84ec`).
+  `setParameterInfo` and to `setDefaults`: the `add` that makes the argument is at
+  `0x84c8` and at `0x84ec`, and the `bl` that calls is at `0x84d0` and at `0x84f0`.
 - `AaltoSynth + 0xf8` is its real-value tree, the one `processVoice` reads: `processVoice`
   passes `x22 + 0xf8` as the first argument at eleven places, the first `0x22748`.
 - Voice k is at `synth + k × 0x4660` (`mov w9, #0x4660` at `0x22248`, `smaddl x20, w1, x9, x0`
@@ -223,8 +228,9 @@ written:
    finishes with `ml::setDefaults` (`0x35048`, `setDefaults(ml::ParameterStore&)`).
    `buildSynthParameters` fills the vector at `sp + 0xd8`. The loop runs from `0x8454` to
    `0x84e4`. Each iteration reads the description's `name` value, makes a path from it and
-   calls `setParameterInfo(synth + 0x28, path, description)` at `0x84d0`.
-   `setDefaults(synth + 0x28)` follows at `0x84f0`. The params hook sits at `0x8450`
+   calls `setParameterInfo(synth + 0x28, path, description)` at `0x84d0`, the `bl`; the
+   `add` that makes the argument is at `0x84c8`. `setDefaults(synth + 0x28)` follows at
+   `0x84f0`, the `bl` after the `add` at `0x84ec`. The params hook sits at `0x8450`
    because that is between the call that fills the list and the load of its begin and end.
 
 4. **Host parameters.** Host parameters are those with an `automatable` property. Their
@@ -279,12 +285,14 @@ Checked against the binary named above on 2026-12-06, all read-only:
 - Both hashes, and the offsets and sizes of the slices.
 - The header flags, the segment protections, the end of the load commands, the start of
   `__text`, and the 3,712 zero bytes of the cave.
-- The word at each of the six sites, the function that holds each site, and that each
-  return point is the site plus four.
+- The word at each of the five hook sites and at `0x17665c`, the site first taken for
+  the FM gate, the function that holds each site, and that each return point is the site
+  plus four.
 - The symbol at each of the twelve function addresses, and the `__stubs` entry of the
   thirteenth.
-- Every offset in "Structures", except the two floats at `view + 0x1020` and `+ 0x1024`,
-  in the plugin's own code.
+- Every offset in "Structures" in the plugin's own code, except the two floats at
+  `view + 0x1020` and `+ 0x1024`, which were re-derived on 2026-12-08 (the block dated
+  that day below).
 - The sizes and member offsets in "Object layouts", in the plugin's own code, except
   `copy` at 121.
 - The five path hashes, by recomputing them.
@@ -321,6 +329,16 @@ Measured the same day by the probe in the SDK's `editorhost` sample
 (`docs/ui-geometry.md`): the section rectangle, the bounds of the two labels and of the
 seven stock toggles, and the three view floats, which settle what `+ 0x1020` and
 `+ 0x1024` are.
+
+Re-checked on 2026-12-08, read-only, on the thin slice:
+
+- `0x84c8` and `0x84ec` are `add x0, x28, #0x28`, and `0x84d0` and `0x84f0` are the `bl`
+  that call `setParameterInfo` and `setDefaults`.
+- The two floats at `view + 0x1020` and `+ 0x1024` are read by the four stock toggle
+  call sites, with `ldr s, [x19, #0x1020]` and `ldr s, [x19, #0x1024]`, at
+  `0x5bed0`/`0x5bed8`, `0x5e6c8`/`0x5e6d4`, `0x5e90c`/`0x5e918` and `0x5f1ac`/`0x5f1b8`.
+  They are the size in cells of the stock click rectangle, 0.46 by 0.424, not the pixel
+  size of a grid cell (correction 6).
 
 Re-checked the same day for the three toggles, read-only, on the thin slice:
 

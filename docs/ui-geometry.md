@@ -100,37 +100,57 @@ with neither into the same collection as the labels — three SVG images and the
 The probe cannot see what is drawn. These numbers come from a capture of the host
 window at native resolution, read in cells of 80 px from the top-left corner of the
 oscillator section. Each band was measured on its own, so that each holds one thing
-only:
+only. The cells are rounded, most to a hundredth and some to a thousandth; a pixel is
+0.0125 cells, so no cell here is good to more than a pixel, and the corner itself is
+uncertain by a few pixels (see the two readings of the offsets below):
 
 | What | Cells |
 |---|---|
 | The bracket line | y 1.931, one pixel thick, from x 0.6 to 2.6 |
 | The capitals of `MODULATOR` and `CARRIER` | y 2.056 to 2.1375; `MODULATOR` ends at x 1.025 and `CARRIER` starts at x 2.08 |
 | The text of the title, `COMPLEX OSCILLATOR` | from y 2.294; its bounds start at 2.18, the text sits low in them |
-| The drawn bottom of the mod index dial | y 1.81; its bounds end at 1.837 |
+| The drawn bottom of the mod index dial | y 1.781; its bounds end at 1.837. An earlier reading gave 1.81 |
 
-- The bracket line is a thin image, one of the widgets the probe cannot list. The first
-  layout put its captions right on it: they were drawn from 1.9375 to 2.0125.
+- What draws the bracket line was not read. The probe cannot list it, so it has neither
+  a text nor a param: one of the three SVG images `makeOscWidgets` adds, or one of the
+  lines `addLineLight` adds. The first layout put its captions right on it: they were
+  drawn from 1.9375 to 2.0125.
 - Below the line the panel is empty down to the text of the title: 0.363 cells, 29 px.
   An earlier reading put that text at 2.394 and the band at 0.463 cells; with it a
   caption was placed below the square and landed on the text. The band is too short for
   a square in the row of the capitals with a caption below it.
 
-**How the plugin draws what it is given.** Two offsets show on the capture, and every
-vertical number of the layout below is chosen with them. Each was measured as a range;
-the layout takes one value from each:
+**Two readings of two offsets.** Two offsets show on the capture, and every vertical
+number of the layout below is chosen with them. Each was measured as a range; the
+layout takes one value from each:
 
-- The centre of a toggle's square is drawn 0.04 to 0.056 cells below the centre of its
-  click rectangle; 0.05 is taken. The stock `seq/host` has the centre of its bounds at
-  1.25 and its square drawn at 1.30.
-- The lower-case body of a caption is drawn 0.04 to 0.05 cells below the centre of the
-  caption's bounds; 0.045 is taken. The body is about 0.0625 tall, and its ascenders
-  (`f`, `t`, `b`) reach about 0.02 above it. Capitals are centred about 0.04 below the
-  centre of their bounds: the bounds of `MODULATOR` are centred at 2.06 and its
-  capitals are drawn from 2.056 to 2.1375.
+- On the capture, the centre of a toggle's square lies 0.04 to 0.056 cells below the
+  centre of its click rectangle; 0.05 is taken. The stock `seq/host` has the centre of
+  its bounds at 1.25 and its square at 1.30.
+- On the capture, the lower-case body of a caption lies 0.04 to 0.05 cells below the
+  centre of the caption's bounds; 0.045 is taken. The body is about 0.0625 tall, and its
+  ascenders (`f`, `t`, `b`) reach about 0.02 above it. The capitals of a label lie about
+  0.04 below the centre of their bounds: the bounds of `MODULATOR` are centred at 2.06
+  and its capitals run from 2.056 to 2.1375.
 
-Where the two offsets come from was not read. `ToggleButton::draw` computes the
-square's corner as the centre of the bounds less half the side (0xf1c50–0xf1c68).
+The capture allows two readings of them, and does not say which is right:
+
+1. The plugin draws these things below what it is given. The layout was chosen with
+   this reading.
+2. The corner of the capture is 3 to 4 px too high. For it speaks that the same shift,
+   0.036 to 0.056 cells, shows on four things that have nothing to do with one another:
+   a stock toggle's square against the centre of its bounds, the body of a caption
+   against the centre of its bounds, the capitals of a label against theirs, and the
+   drawn bottom of the mod index dial against the end of its bounds. And it shows not at
+   all in x. The host window is 592 px high; take off its title bar of 28 px and the
+   grid's 7 × 80 px, and 4 px are left unaccounted.
+
+Under the second reading everything drawn is 3 to 4 px higher than the cells above say,
+measured against the bounds the probe reads. The distances between one drawn thing and
+another do not change under it, and neither does the layout: it was checked on the
+distances between the caption, the square, the bracket line and the text of the title.
+`ToggleButton::draw` computes the square's corner as the centre of the bounds less half
+the side (0xf1c50–0xf1c68). Where an offset could come from in the plugin was not read.
 
 ## The layout of the three toggles
 
@@ -160,21 +180,23 @@ and 0.089 to spare.
 | `labelY` | 1.97 | 157.6 | The centre of the caption's bounds. As drawn, the caption's ascenders start at 1.96375, 2.6 px under the bracket line, and its body runs from y 1.98375 to 2.04625 |
 | `toggleY` | 2.105 | 168.4 | The centre of the click rectangle. The square is drawn from y 2.105 to 2.205: 4.7 px under the caption's body and 7.1 px above the text of the title |
 | `toggleSize` | 0.10 | 8 | The side of the square: about the height of the capitals, where the stock squares are 0.125 |
-| `labelTextSize` | 0.125 | 10 | The text size of `MODULATOR` and `CARRIER`, and the height of their bounds |
+| `labelTextSize` | 0.125 | 10 | The text size of `MODULATOR` and `CARRIER`. It has no effect in this build: `addControlLabel` takes a label's text size from the view, and the stock labels measure 0.125 |
 | `clickW`, `clickH` | 0.29, 0.28 | 23.2, 22.4 | The click rectangle, y 1.965 to 2.245: below the bracket line and below the bounds of the flanking dials, which end at 1.962; it covers the caption's body and the square, and leaves 0.01 between neighbours |
 
 The positions in the table are with the two offsets taken. Over the whole measured
 range of both the order never changes: the ascenders start 2.2 to 3.0 px under the
 bracket line, 3.5 to 5.6 px stay between the caption's body and the square, and 6.6 to
-7.9 px between the square and the title's text.
+7.9 px between the square and the title's text. These are distances between drawn
+things, so they hold under either reading of the offsets.
 
-The click rectangle's top, 1.965, is level with the tips of the caption's ascenders,
-which start at 1.96375 with the offset taken and at 1.95875 at the near end of the
-range: within half a pixel either way. Its bottom, 2.245, is 0.065 into the bounds of
-the title, which are empty there — the title's text starts at 2.294. The stock hit
-rectangle, 0.46 by 0.424, does not fit: three side by side are 1.38 cells wide, more
-than the 1.125 between `MODULATOR` and `CARRIER`, and one alone is taller than the
-0.363 cells between the line and the title's text.
+The click rectangle's top, 1.965, is level with the tips of the caption's ascenders as
+the capture has them, which start at 1.96375 with the offset taken and at 1.95875 at
+the near end of the range: within half a pixel either way. (Under the second reading of
+the offsets the tips are 3 to 4 px above it.) Its bottom, 2.245, is 0.065 into the
+bounds of the title, which are empty there — the title's text starts at 2.294. The
+stock hit rectangle, 0.46 by 0.424, does not fit: three side by side are 1.38 cells
+wide, more than the 1.125 between `MODULATOR` and `CARRIER`, and one alone is taller
+than the 0.363 cells between the line and the title's text.
 
 **What each toggle is given**, all in cells:
 

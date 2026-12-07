@@ -161,8 +161,10 @@ holds for no other build.
 
 ## Known limits
 
-- **Only the arm64 slice is modded.** The x86_64 slice is the vendor's still, so a host
-  running under Rosetta loads the stock plugin.
+- **Only the arm64 slice is modded.** The code and data of the x86_64 slice are the
+  vendor's still, so a host running under Rosetta loads the stock plugin. Signing the
+  patched bundle signs both slices: in the x86_64 slice the signature and three header
+  fields differ from the vendor's file.
 - **AM and timbre follow the mod index knob itself**, not what is patched into that
   knob: an LFO into the mod index jack does not drive them in this version.
 - **AM at exactly a 1:1 ratio, in phase, gives a DC offset.** Carrier times modulator is

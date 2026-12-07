@@ -14,7 +14,7 @@ inline constexpr float kTimbreArgMin = 0.f;  // the argument is the timbre knob 
 inline constexpr float kTimbreArgMax = 1.f;
 
 // The oscillator's input rows are in real knob units, and index and timbre are one
-// row further than the handoff document had them.
+// row further than the handoff document had them before it was corrected.
 inline constexpr int kRowIndex = 3;    // row3: the index knob (measured 11.0 / 5.5)
 inline constexpr int kRowTimbre = 4;   // row4: the timbre knob (measured 1.0)
 

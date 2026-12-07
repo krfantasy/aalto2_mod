@@ -59,10 +59,13 @@ constexpr double kControlLabelOffsetY = 0.06;
 // - clickW, clickH: the size of the click rectangle, the toggle's `bounds`, centred on
 //   (centerX, toggleY). It covers the caption and the square.
 //
-// What the plugin draws is a little below what it is given: a square about 0.05 cells
-// below the centre of its click rectangle, and the body of a caption about 0.045 below
-// the centre of its bounds, its ascenders about 0.02 above the body
-// (docs/ui-geometry.md). The table is chosen with that in mind.
+// The table is chosen for what the capture of the editor showed: a square about 0.05
+// cells below the centre of its click rectangle, and the body of a caption about 0.045
+// below the centre of its bounds, its ascenders about 0.02 above the body. Whether the
+// plugin draws these things below what it is given, or the corner of the capture was
+// 3 to 4 px too high, was not settled (docs/ui-geometry.md, "Two readings of two
+// offsets"); the distances between the caption, the square, the bracket line and the
+// title's text are the same under both.
 struct OscToggleLayout {
   double centerX[kOscToggleCount];
   double labelY;
