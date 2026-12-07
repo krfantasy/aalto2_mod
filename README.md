@@ -19,7 +19,10 @@ timbre routes change nothing.
 | `timbre` | `osc/timbre_mod` | off | The modulator is added to the carrier's fold amount, around the timbre knob's position. At the full mod index it swings half the knob's range to either side. |
 
 - With the defaults the plugin renders bit for bit as the vendor's does, so every existing
-  preset sounds exactly as before. The test suite checks it.
+  preset sounds exactly as before. The test suite proves it for the default patch, at
+  44.1 and 48 kHz, and for one patch with several knobs away from their defaults (timbre,
+  noise, waveshape and an envelope). The rest follows: with the default toggles the hooks
+  write nothing, whatever the patch is.
 - The three are real parameters: the host lists them under the names above, they are
   saved with the preset and they can be automated.
 - **On the panel**: three small squares with the captions `fm`, `am` and `timbre`, from
