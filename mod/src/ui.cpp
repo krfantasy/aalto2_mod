@@ -4,16 +4,25 @@
 #include "log.hpp"
 #include "ui_layout.hpp"
 
+#include <array>
 #include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 
-// The probe of the oscillator panel: what onOscWidgets logs. It only reads. A walk
-// through the plugin's widget tree has no place in a normal session, so that part runs
-// only when AALTO2MOD_UI_PROBE is set; the section rectangle and the view's floats are
-// always written. What it all measures is in docs/ui-geometry.md.
+// What runs where AaltoSynthView::makeOscWidgets returns, once per plugin instance,
+// after every stock widget of the oscillator panel exists (docs/ui-geometry.md).
+//
+// The probe logs the panel's geometry. It only reads. A walk through the plugin's
+// widget tree has no place in a normal session, so that part runs only when
+// AALTO2MOD_UI_PROBE is set; the section rectangle and the view's floats are always
+// written.
+//
+// Then addOscToggles adds the three toggles of the mod parameters, FM, AM and timbre,
+// each the way the stock code adds one of its own: a ToggleButton with the five
+// properties of the stock toggles, and a TextLabel above it from the plugin's own
+// addControlLabel.
 
 namespace aalto2mod {
 namespace {
@@ -37,6 +46,11 @@ const void* pointerAt(const void* base, uint32_t offset) {
   const void* pointer;
   std::memcpy(&pointer, static_cast<const unsigned char*>(base) + offset, sizeof pointer);
   return pointer;
+}
+
+// The same, where what it points at is something the plugin will add to.
+void* pointerAt(void* base, uint32_t offset) {
+  return const_cast<void*>(pointerAt(static_cast<const void*>(base), offset));
 }
 
 float floatAt(const void* base, uint32_t offset) {
@@ -79,6 +93,12 @@ std::string boundsText(const float (&bounds)[4], bool read) {
          show(bounds[3]) + "]";
 }
 
+// [x y w h] of a rectangle.
+std::string rectText(const Rect& rect) {
+  return "[" + show(rect.x) + " " + show(rect.y) + " " + show(rect.w) + " " + show(rect.h) +
+         "]";
+}
+
 // Walks the collection at `offset` from `owner` and writes one line per widget that
 // `describe` has something to say about, then the count line. The offset is how the
 // plugin's own code tells the two collections apart, so it names them in the log too.
@@ -104,14 +124,23 @@ void dumpCollection(const ml::Api& api, const void* owner, uint32_t offset,
 
 }  // namespace
 
-// From what the probe measured in the editor host (docs/ui-geometry.md). The bounds of
-// MODULATOR run from x 0.4375 to 0.9375 and from y 6.4975 to 6.6225 cells, those of
-// CARRIER begin at x 2.0625, and both labels are set in 0.125.
+// From what the probe measured in the editor host and from the picture of the panel
+// (docs/ui-geometry.md). Cells from the top-left corner of the oscillator section,
+// whose rectangle is (0, 4.5, 3, 2.5).
 const OscToggleLayout kOscToggleLayout{
-    6.56f,                       // rowCenterY: 6.4975 + 0.125 / 2
-    {1.21875f, 1.5f, 1.78125f},  // centerX: 0.9375 + 1.125 * { 1, 2, 3 } / 4
-    0.1f,                        // toggleSize: a placeholder, see ui_layout.hpp
-    0.125f,                      // labelTextSize
+    {1.2, 1.5, 1.8},     // centerX: three centres 0.3 apart, in the stretch between the
+                         // visible text of MODULATOR (ending near x 1.05) and that of
+                         // CARRIER (starting near x 2.06)
+    1.92,                // labelY: the label's top, 1.8575, is below the mod index
+                         // dial's bounds, which end at 1.837
+    2.1,                 // toggleY: 0.18 below the label's centre, where the stock
+                         // labels sit 0.19 above their squares; the square ends at
+                         // 2.1625, above the title's bounds, which start at 2.18
+    0.125,               // toggleSize: the side of every stock square
+    0.125,               // labelTextSize: the text size of MODULATOR and CARRIER
+    0.29, 0.32,          // clickW, clickH: the rectangle spans y 1.85 to 2.17, 0.013
+                         // below the index dial's bounds and 0.01 above the title's,
+                         // and leaves 0.01 between neighbours 0.3 apart
 };
 
 SectionRect readSectionRect(const void* rect) {
@@ -219,13 +248,109 @@ void logOscPanelGeometry(const ml::Api& api, const void* view, const void* rect,
   dumpCollection(api, owner, b203::kCollectionOffset, "a param", describeParamWidget, log);
 }
 
+void makeToggleValues(const ml::Api& api,
+                      std::array<ml::NamedValue, kToggleValueCount>& values,
+                      const Rect& bounds, float size, const char* color,
+                      const char* indicator, const char* param) {
+  // Zeroed first: an empty Path and an undefined Value under every entry. Each Value
+  // is then constructed where it stays, so its dataPtr points at itself.
+  values.fill(ml::NamedValue{});
+  values[0].name = api.runtimePath("bounds");  // the click rectangle, in cells
+  api.valueFromFloats(&values[0].value, {bounds.x, bounds.y, bounds.w, bounds.h});
+  values[1].name = api.runtimePath("size");  // the side of the square drawn inside it
+  api.valueFromFloat(&values[1].value, size);
+  values[2].name = api.runtimePath("color");
+  api.valueFromCString(&values[2].value, color);
+  values[3].name = api.runtimePath("indicator");
+  api.valueFromCString(&values[3].value, indicator);
+  values[4].name = api.runtimePath("param");  // the parameter the toggle is bound to
+  api.valueFromCString(&values[4].value, param);
+}
+
+namespace {
+
+// One toggle: the name of its widget, the text of the label above it and the parameter
+// it is bound to. A stock toggle is named by one segment naming the control, as
+// "input-unison" is (makeInputWidgets, 0x5be5c); these follow that.
+struct OscToggleSpec {
+  const char* widgetName;
+  const char* labelText;
+  const char* paramName;
+};
+
+// The three toggles from left to right, at kOscToggleLayout.centerX. The parameters
+// are the three the params hook appends to the plugin's descriptions.
+constexpr OscToggleSpec kOscToggles[kOscToggleCount]{
+    {"osc-fm", "fm", "osc/fm"},
+    {"osc-am", "am", "osc/am"},
+    {"osc-timbre-mod", "timbre", "osc/timbre_mod"},
+};
+
+// A toggle's `color` and `indicator`. They are the oscillator section's own two
+// colours, which makeOscWidgets builds as texts for its dials (0x68a2c, 0x68a40); the
+// stock toggles carry their section's the same way. The plugin resolves a colour by
+// its name when it draws a toggle (ToggleButton::draw, 0xf1a0c).
+constexpr const char* kToggleColor = "osc_carrier_color";
+constexpr const char* kToggleIndicator = "osc_carrier_indicator_color";
+
+}  // namespace
+
+void addOscToggles(const ml::Api& api, void* view, const void* lev, const LogSink& log) {
+  void* const owner = pointerAt(view, b203::kCollectionViewOffset);
+  if (owner == nullptr) {
+    log("toggle: the view holds no widget collections");
+    return;
+  }
+  // The collection every control with a parameter goes to, the stock toggles included
+  // (makeInputWidgets, 0x5bfd0).
+  void* const collection = static_cast<unsigned char*>(owner) + b203::kCollectionOffset;
+  const SectionRect section = readSectionRect(lev);
+
+  for (size_t i = 0; i < kOscToggleCount; ++i) {
+    const OscToggleSpec& spec = kOscToggles[i];
+    // The plugin's bounds are in the grid's cells: the section's origin goes in front
+    // of what the layout counts from its corner.
+    const Rect bounds = toggleRect(kOscToggleLayout, static_cast<int>(i), section.x,
+                                   section.y);
+
+    // The properties live here until the plugin has copied them. The initializer_list
+    // hands over bitwise copies, which are raw bytes as far as this code is concerned:
+    // nothing here destroys them, and the plugin only reads them. The originals are
+    // destroyed through the object that holds them.
+    std::array<ml::NamedValue, kToggleValueCount> values{};
+    makeToggleValues(api, values, bounds, cellValue(kOscToggleLayout.toggleSize),
+                     kToggleColor, kToggleIndicator, spec.paramName);
+    const ml::Path name = ml::makePath(spec.widgetName);
+    api.addUniqueToggle(collection, name,
+                        {values[0], values[1], values[2], values[3], values[4]});
+    // Last to first, as the stock call site does (0x5bfe8–0x5c00c).
+    for (size_t k = kToggleValueCount; k-- > 0;) {
+      api.valueDtor(&values[k].value);
+    }
+
+    // The label's text centre belongs at (centerX, labelY). The point handed over is
+    // 0.06 above it: that is what addControlLabel adds back before it centres a label
+    // (0x59564, 0x59578). The size goes along as the signature has it, though this
+    // build's addControlLabel never reads it: a label's text size comes from the view
+    // (0x595a0), and both stock labels measure 0.125.
+    const ml::Vec2 labelPoint(
+        cellValue(section.x + kOscToggleLayout.centerX[i]),
+        cellValue(section.y + kOscToggleLayout.labelY - kControlLabelOffsetY));
+    api.addControlLabel(view, spec.labelText, cellValue(kOscToggleLayout.labelTextSize),
+                        labelPoint, nullptr);
+
+    log(std::string("toggle ") + spec.widgetName + " bounds=" + rectText(bounds) +
+        " param=" + spec.paramName);
+  }
+}
+
 }  // namespace aalto2mod
 
 extern "C" void onOscWidgets(void* view, const void* lev) {
   try {
-    aalto2mod::logOscPanelGeometry(
-        aalto2mod::ml::pluginApi(), view, lev,
-        [](const std::string& line) { aalto2mod::logLine(line); });
+    const auto log = [](const std::string& line) { aalto2mod::logLine(line); };
+    aalto2mod::logOscPanelGeometry(aalto2mod::ml::pluginApi(), view, lev, log);
+    aalto2mod::addOscToggles(aalto2mod::ml::pluginApi(), view, lev, log);
   } catch (...) {
     aalto2mod::logLine("onOscWidgets: failed to read the oscillator panel's geometry");
   }

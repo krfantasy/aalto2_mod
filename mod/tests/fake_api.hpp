@@ -3,11 +3,11 @@
 // Plain implementations of the ml::Api entries a unit test needs: floats, ints and
 // short texts are stored inline in localData, type and sizeInBytes are set, and
 // runtimePath is makePath. An entry gets a fake implementation when a test first
-// needs it; the entries left null here are realFloatValueAtPath, valueEq,
-// addUniqueToggle and addControlLabel. realFloatValueAtPath is faked in
-// osc_state_tests.cpp, the one place it is read; treeValueAt answers from the fake
-// property trees below; addControlLabel is never faked: its callers are checked
-// through makeToggleValues.
+// needs it; the entries left null here are realFloatValueAtPath and valueEq.
+// realFloatValueAtPath is faked in osc_state_tests.cpp, the one place it is read, and
+// treeValueAt answers from the fake property trees below. addUniqueToggle and
+// addControlLabel build nothing and valueDtor frees nothing: each only records what
+// it was handed, in one of the lists in front of fakeApi.
 //
 // Like the plugin's inline values, the fakes point dataPtr at the Value itself. A
 // bitwise copy of such a value keeps pointing at its original, which the plugin's
@@ -19,9 +19,107 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace aalto2mod::ml {
+
+// ---- What a fake Value holds, copied out ----------------------------------------------------
+
+// A Value as a fake found it, copied out at that moment: what it held stays readable
+// after the caller has destroyed the Value itself.
+struct ValueSnapshot {
+  ValueType type = kUndefined;
+  uint32_t sizeInBytes = 0;
+  std::string text;           // a text: its bytes up to the terminator
+  std::vector<float> floats;  // a float, or the floats of a list
+};
+
+// Copies out what a Value holds. Like the plugin, it reads through dataPtr and never
+// further than sizeInBytes says.
+inline ValueSnapshot snapshot(const Value& value) {
+  ValueSnapshot out;
+  out.type = value.type;
+  out.sizeInBytes = value.sizeInBytes;
+  if (value.dataPtr == nullptr) {
+    return out;
+  }
+  const auto* bytes = static_cast<const unsigned char*>(value.dataPtr);
+  if (value.type == kText) {
+    size_t length = 0;
+    while (length < value.sizeInBytes && bytes[length] != '\0') {
+      ++length;
+    }
+    out.text.assign(reinterpret_cast<const char*>(bytes), length);
+  } else if (value.type == kFloat || value.type == kFloatArray) {
+    for (size_t offset = 0; offset + sizeof(float) <= value.sizeInBytes;
+         offset += sizeof(float)) {
+      float element = 0.f;
+      std::memcpy(&element, bytes + offset, sizeof element);
+      out.floats.push_back(element);
+    }
+  }
+  return out;
+}
+
+// ---- What the fake addUniqueToggle, addControlLabel and valueDtor were handed ------------------
+
+// One property of a toggle as the fake addUniqueToggle found it. `holder` is the Value
+// the caller built: the dataPtr of an inline Value at the moment of the call, which
+// still names it after the initializer_list has copied the entry.
+struct NamedValueSnapshot {
+  Path name;
+  ValueSnapshot value;
+  const Value* holder = nullptr;
+};
+
+// One call of the fake addUniqueToggle.
+struct ToggleCall {
+  void* collection = nullptr;
+  Path name;
+  size_t count = 0;
+  std::vector<NamedValueSnapshot> values;
+};
+
+// One call of the fake addControlLabel. The Vec2 is copied out field by field, the
+// eight bytes addControlLabel does not read included.
+struct LabelCall {
+  void* view = nullptr;
+  std::string text;
+  float size = 0.f;
+  const void* vptr = nullptr;
+  float x = 0.f;
+  float y = 0.f;
+  uint64_t tail = 0;
+  bool hasColor = false;  // the path argument was not null
+  std::string color;
+};
+
+// The calls of the fake addUniqueToggle, in order.
+inline std::vector<ToggleCall>& fakeToggleCalls() {
+  static std::vector<ToggleCall> calls;
+  return calls;
+}
+
+// The calls of the fake addControlLabel, in order.
+inline std::vector<LabelCall>& fakeLabelCalls() {
+  static std::vector<LabelCall> calls;
+  return calls;
+}
+
+// The Values the fake valueDtor was handed, in order.
+inline std::vector<Value*>& fakeDestroyedValues() {
+  static std::vector<Value*> values;
+  return values;
+}
+
+// Forgets every recorded call. A test calls this before it reads the records.
+inline void clearFakeCalls() {
+  fakeToggleCalls().clear();
+  fakeLabelCalls().clear();
+  fakeDestroyedValues().clear();
+}
 
 // ---- The fake property trees behind treeValueAt ---------------------------------------------
 // A test registers a widget's properties under the address of its PropertyTree, which
@@ -84,8 +182,10 @@ inline Api fakeApi() {
     v->dataPtr = v;
   };
 
-  // The fakes never allocate, so there is nothing to release.
-  api.valueDtor = [](Value*) {};
+  // The fakes never allocate, so there is nothing to release. The calls are kept,
+  // because a test checks that every Value built for the plugin is destroyed, once
+  // and through the object that holds it.
+  api.valueDtor = [](Value* v) { fakeDestroyedValues().push_back(v); };
 
   api.operatorNew = [](size_t bytes) -> void* { return std::malloc(bytes); };
 
@@ -98,6 +198,37 @@ inline Api fakeApi() {
     }
     const auto found = fakePropertyStore().find({tree, path.elements[path.size - 1]});
     return found == fakePropertyStore().end() ? &kUndefined : &found->second;
+  };
+
+  // The plugin's widget is not modelled, only what it would have been built from.
+  api.addUniqueToggle = [](void* collection, Path name,
+                           std::initializer_list<NamedValue> entries) {
+    ToggleCall call;
+    call.collection = collection;
+    call.name = name;
+    call.count = entries.size();
+    for (const NamedValue& entry : entries) {
+      call.values.push_back({entry.name, snapshot(entry.value),
+                             static_cast<const Value*>(entry.value.dataPtr)});
+    }
+    fakeToggleCalls().push_back(std::move(call));
+  };
+
+  api.addControlLabel = [](void* view, const char* text, float size, Vec2 pos,
+                           const char* color) {
+    LabelCall call;
+    call.view = view;
+    call.text = text;
+    call.size = size;
+    call.vptr = pos.vptr;
+    call.x = pos.x;
+    call.y = pos.y;
+    std::memcpy(&call.tail, pos.tail, sizeof call.tail);
+    call.hasColor = color != nullptr;
+    if (color != nullptr) {
+      call.color = color;
+    }
+    fakeLabelCalls().push_back(std::move(call));
   };
 
   return api;

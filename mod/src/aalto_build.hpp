@@ -142,6 +142,18 @@ inline constexpr uint32_t kRectYOffset = 0xc;
 inline constexpr uint32_t kRectWOffset = 0x10;
 inline constexpr uint32_t kRectHOffset = 0x14;
 
+// ml::Vec2 is 24 bytes and polymorphic too: the vptr at +0, then x and y at +8 and
+// +0xc. addControlLabel reads that pair with one ldr d (0x59560) and nothing else of
+// the object it is handed.
+inline constexpr uint32_t kVec2Size = 24;
+inline constexpr uint32_t kVec2XOffset = 8;
+inline constexpr uint32_t kVec2YOffset = 0xc;
+// The vptr a ml::Vec2 carries: the vtable __ZTVN2ml4Vec2E (0x486e48) two header words
+// in, at its first virtual function, the destructor (0x1ad738). makeInputWidgets
+// builds it at 0x5bb04 and 0x5be14 and stores it at 0x5be18; makeOscWidgets does the
+// same at 0x69f70, 0x6ab0c and 0x6ab10.
+inline constexpr uint32_t kVec2Vptr = 0x486e58;
+
 // ---- Collection<ml::Widget>: its tree and nodes ----------------------------------------------
 
 // A collection is one word, the Tree* — null until something is added to it, which

@@ -100,6 +100,9 @@ constructor and `ml::runtimePath`.
 - `ml::NamedValue` is 192 bytes: a `Path name`, then a `Value value`.
 - `ml::PropertyTree` is 88 bytes, one `Tree<ml::Value>`. A `Tree` is its own root node: a
   `std::map` of 24 bytes, then the value.
+- `ml::Vec2` is 24 bytes and polymorphic: a vptr at 0, then `x` at 8 and `y` at 12, then
+  eight bytes `addControlLabel` does not read. The vptr is `__ZTVN2ml4Vec2E` (0x486e48)
+  two header words in, 0x486e58.
 
 Path segment hashes. `ml::Path` hashes every `/`-separated segment with 64-bit FNV-1a
 (offset basis `0xcbf29ce484222325`, prime `0x100000001b3`, over the segment's bytes alone),
@@ -119,7 +122,9 @@ Calling convention, as it matters for the mod:
   function-pointer types. clang then uses the hidden result register `x8` and passes a
   reference, as the plugin does.
 - `ml::Vec2` is passed by reference in `x2` at every stock call site, so declare a
-  non-trivial copy constructor for it.
+  non-trivial copy constructor for it. `addControlLabel` loads only the pair at +8
+  (0x59560). Its `float size` argument is dead in this build: the stock call sites do
+  not set `s0`, and the label's `text_size` comes from `view + 0xea0` (0x595a0).
 - `std::initializer_list` is two words, data and count. The `PropertyTree` constructor
   takes it by `const&`.
 - The plugin links the system `libc++` (`std::__1`), the same as a dylib built here, so
@@ -316,6 +321,27 @@ Measured the same day by the probe in the SDK's `editorhost` sample
 (`docs/ui-geometry.md`): the section rectangle, the bounds of the two labels and of the
 seven stock toggles, and the three view floats, which settle what `+ 0x1020` and
 `+ 0x1024` are.
+
+Re-checked the same day for the three toggles, read-only, on the thin slice:
+
+- The stock toggle call site in `makeInputWidgets` (0x5bed0–0x5c01c): the five
+  properties in the order `bounds`, `size`, `color`, `indicator`, `param`; `x0` =
+  `*(view + 8) + 0x210`, `x1` = the widget's name (`"input-unison"`, 0x5be5c), `x2` =
+  the first `NamedValue`, `w3` = 5; and the five Values destroyed last to first after
+  the call.
+- The body of `addControlLabel` (0x59418): it reads of the `Vec2` only the pair at +8,
+  it takes the label's `text_size` from `view + 0xea0` (0x595a0), it adds the floats at
+  `view + 0xeb0` to the point (0x59564, 0x59578), and it adds its `TextLabel` to the
+  collection at `*(view + 8) + 0x218` (0x59698).
+- The vtable of `ml::Vec2` (`__ZTVN2ml4Vec2E` at 0x486e48; its first function the
+  destructor at 0x1ad738, a bare `ret`) and where the stock label call sites store the
+  vptr: `makeInputWidgets` at 0x5bb04, 0x5be14 and 0x5be18, `makeOscWidgets` at 0x69f70,
+  0x6ab0c and 0x6ab10.
+- What lies at +0x10 of a `Vec2` is not known. `makeInputWidgets` zeroes the eight bytes
+  before each of its two calls of `addControlLabel` (0x5be10, 0x5c028), while
+  `makeOscWidgets` stores `lev.w` and `lev.h` there in the points it hands
+  `addControlLabel` and `addLineLight` (0x6aaf8–0x6ab08), and `ml::Line`'s constructor
+  copies 16 bytes from +8 of each point (0xed390). Nothing the mod calls reads them.
 
 ## Hosting facts (Task 4, the offline harness)
 

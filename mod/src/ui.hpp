@@ -1,19 +1,22 @@
 #pragma once
 
-// The oscillator panel's geometry, read where AaltoSynthView::makeOscWidgets returns.
+// The oscillator panel, where AaltoSynthView::makeOscWidgets returns.
 //
 // aalto2mod_stub_osc_ui hands onOscWidgets the view and the rectangle of the oscillator
-// section, after every stock widget of the panel has been built. The probe logs two
-// lines — the section rectangle and the view's floats — and, only when
-// AALTO2MOD_UI_PROBE is set at load time, one line per widget of the two collections
-// the panel's labels and controls live in.
+// section, after every stock widget of the panel has been built. Two things happen
+// there. The probe logs two lines — the section rectangle and the view's floats — and,
+// only when AALTO2MOD_UI_PROBE is set at load time, one line per widget of the two
+// collections the panel's labels and controls live in. Then addOscToggles adds the
+// three toggles of the mod parameters, FM, AM and timbre, with a label above each.
 //
-// GUI thread: everything here may allocate and log. The plugin is only read, and only
-// through the ml::Api table a function is handed, so the unit tests run it all against
-// the fake table.
+// GUI thread: everything here may allocate and log. The plugin is reached only through
+// the ml::Api table a function is handed — read by the probe, called by addOscToggles
+// — so the unit tests run it all against the fake table.
 
 #include "ml_types.hpp"
+#include "ui_layout.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -171,6 +174,32 @@ bool uiProbeEnabled();
 // widgets were written, how many nodes were walked and how many the tree claims.
 void logOscPanelGeometry(const ml::Api& api, const void* view, const void* rect,
                          const LogSink& log);
+
+// ---- the FM, AM and timbre toggles -----------------------------------------------------------
+
+// How many properties a toggle is made from: bounds, size, color, indicator and param.
+constexpr size_t kToggleValueCount = 5;
+
+// Builds the five properties of one toggle into `values`, in the order the stock code
+// gives them (makeInputWidgets, 0x5bed0–0x5bfe4): bounds, the four floats of a
+// rectangle in cells; size, the side of the square; color, indicator and param, texts.
+//
+// The values are built in the storage given and never moved: an inline Value's dataPtr
+// points at the Value itself. The caller destroys them with api.valueDtor once the
+// plugin has copied them, through the object that holds them.
+void makeToggleValues(const ml::Api& api,
+                      std::array<ml::NamedValue, kToggleValueCount>& values,
+                      const Rect& bounds, float size, const char* color,
+                      const char* indicator, const char* param);
+
+// Adds the three toggles and their labels to the panel, one after the other from left
+// to right. Each toggle goes through api.addUniqueToggle to the collection at
+// *(view + 8) + 0x210, with the properties makeToggleValues builds, so that the plugin
+// binds it to its parameter like a stock one. Each label goes through
+// api.addControlLabel above its square; the plugin files it in the collection at
+// + 0x218 itself. `lev` points to the section's rectangle: everything is placed from
+// its top-left corner. One line goes to `log` per toggle added.
+void addOscToggles(const ml::Api& api, void* view, const void* lev, const LogSink& log);
 
 }  // namespace aalto2mod
 

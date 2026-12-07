@@ -21,13 +21,19 @@ enum ValueType : uint32_t {
   kUndefined = 0, kFloat = 1, kText = 2, kBlob = 3, kFloatArray = 4, kInt = 5,
 };
 
+// 24 bytes, polymorphic: the vptr the plugin's ml::Vec2 objects carry, then x and y,
+// then eight bytes addControlLabel does not read — the pair at +8 is all it loads of
+// the object it is handed. The (float, float) constructor leaves those eight bytes
+// zero, as makeInputWidgets does before its label calls (0x5be10, 0x5c028).
+//
 // Non-trivial (the copy constructor is declared here and defined as defaulted after
 // the class), so calls pass it by reference in a register, exactly as the plugin's
-// own call sites of addControlLabel do. The (float, float) constructor serves the
-// {x, y} call sites.
+// own call sites of addControlLabel do.
 struct Vec2 {
+  const void* vptr;
   float x, y;
-  Vec2(float px, float py) : x(px), y(py) {}
+  unsigned char tail[b203::kVec2Size - b203::kVec2YOffset - sizeof(float)];
+  Vec2(float px, float py);
   Vec2(const Vec2&);
 };
 
@@ -65,7 +71,17 @@ static_assert(sizeof(Path) == b203::kPathSize);
 static_assert(offsetof(Path, size) == b203::kPathSizeOffset);
 static_assert(offsetof(Path, copy) == b203::kPathCopyOffset);
 static_assert(sizeof(NamedValue) == b203::kNamedValueSize);
-static_assert(sizeof(Vec2) == 8);
+static_assert(sizeof(Vec2) == b203::kVec2Size);
+static_assert(offsetof(Vec2, x) == b203::kVec2XOffset);
+static_assert(offsetof(Vec2, y) == b203::kVec2YOffset);
+
+// The vptr is a runtime address, so it is computed when the object is made: with the
+// plugin loaded it is the plugin's vtable, without it the unslid constant.
+inline Vec2::Vec2(float px, float py)
+    : vptr(reinterpret_cast<const void*>(pluginImageBase() + b203::kVec2Vptr)),
+      x(px),
+      y(py),
+      tail{} {}
 
 inline Vec2::Vec2(const Vec2&) = default;
 

@@ -5,6 +5,8 @@
 #include "ui.hpp"
 #include "ui_layout.hpp"
 
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -195,6 +197,13 @@ class FakeView {
   }
 
   const void* self() const { return view_; }
+
+  // The view as the functions that add to it receive it.
+  void* view() { return view_; }
+
+  // The collection `offset` bytes into the object at view + 8: what the plugin's code
+  // hands add_unique and addControlLabel.
+  const void* collectionAt(size_t offset) const { return owner_ + offset; }
 
  private:
   static constexpr size_t kViewBytes = 0x102c;  // through the stock toggle size
@@ -535,26 +544,278 @@ TEST(logOscPanelGeometry_dumps_both_collections_when_the_ui_probe_is_on) {
   aalto2mod::readUiProbeFlag();
 }
 
+// ---- the five properties of a toggle ----------------------------------------------------------
+
+using aalto2mod::ml::ValueSnapshot;
+
+// True when a copied-out Value is a float, or a float list, with exactly these floats.
+bool holdsFloats(const ValueSnapshot& held, std::initializer_list<float> floats) {
+  const bool rightType = floats.size() == 1 ? held.type == aalto2mod::ml::kFloat
+                                            : held.type == aalto2mod::ml::kFloatArray;
+  if (!rightType || held.floats.size() != floats.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < held.floats.size(); ++i) {
+    if (std::fabs(held.floats[i] - floats.begin()[i]) > 1e-6) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// True when a copied-out Value is a text with exactly this text.
+bool holdsText(const ValueSnapshot& held, const char* text) {
+  return held.type == aalto2mod::ml::kText && held.text == text;
+}
+
+// True when a Path is the one-segment path of `text`.
+bool isPath(const aalto2mod::ml::Path& path, const char* text) {
+  const aalto2mod::ml::Path expected = aalto2mod::ml::makePath(text);
+  return path.size == expected.size && path.copy == expected.copy &&
+         std::memcmp(path.elements, expected.elements, sizeof path.elements) == 0;
+}
+
+TEST(makeToggleValues_builds_the_stock_properties_into_the_callers_storage) {
+  using namespace aalto2mod::ml;
+  const Api api = fakeApi();
+  // The click rectangle of the first toggle in the oscillator section, in cells.
+  const aalto2mod::Rect bounds{1.055f, 6.35f, 0.29f, 0.32f};
+  std::array<NamedValue, aalto2mod::kToggleValueCount> values{};
+
+  aalto2mod::makeToggleValues(api, values, bounds, 0.125f, "osc_carrier_color",
+                              "osc_carrier_indicator_color", "osc/fm");
+
+  // The five properties, in the order makeInputWidgets gives its unison toggle
+  // (0x5bed0–0x5bfe4).
+  CHECK(isPath(values[0].name, "bounds"));
+  CHECK(isPath(values[1].name, "size"));
+  CHECK(isPath(values[2].name, "color"));
+  CHECK(isPath(values[3].name, "indicator"));
+  CHECK(isPath(values[4].name, "param"));
+
+  // bounds is the float list x, y, w, h; size is a float; the rest are texts.
+  CHECK(holdsFloats(snapshot(values[0].value), {1.055f, 6.35f, 0.29f, 0.32f}));
+  CHECK(holdsFloats(snapshot(values[1].value), {0.125f}));
+  CHECK(holdsText(snapshot(values[2].value), "osc_carrier_color"));
+  CHECK(holdsText(snapshot(values[3].value), "osc_carrier_indicator_color"));
+  CHECK(holdsText(snapshot(values[4].value), "osc/fm"));
+
+  // Each value lives in the storage it was built in: an inline Value's dataPtr is the
+  // Value itself, so a copy of one would point at the original.
+  for (const NamedValue& entry : values) {
+    CHECK(entry.value.dataPtr == &entry.value);
+  }
+
+  // The caller destroys them through the object that holds them.
+  for (size_t k = values.size(); k-- > 0;) {
+    api.valueDtor(&values[k].value);
+  }
+}
+
+// ---- adding the toggles to the panel ----------------------------------------------------------
+
+// The three toggles from left to right: the name of each widget, the text of its label
+// and the parameter it is bound to.
+constexpr const char* kWidgetNames[3] = {"osc-fm", "osc-am", "osc-timbre-mod"};
+constexpr const char* kLabelTexts[3] = {"fm", "am", "timbre"};
+constexpr const char* kParamNames[3] = {"osc/fm", "osc/am", "osc/timbre_mod"};
+
+TEST(addOscToggles_adds_three_toggles_and_their_labels_to_the_panel) {
+  using namespace aalto2mod::ml;
+  const Api api = fakeApi();
+  clearFakeCalls();
+  FakeCollection toggles({{-1, -1}});
+  FakeCollection labels({{-1, -1}});
+  FakeView view(toggles.collection(), labels.collection());
+  const FakeRect rect(0.f, 4.5f, 3.f, 2.5f);  // the oscillator section
+  Lines lines;
+
+  aalto2mod::addOscToggles(api, view.view(), rect.self(), lines.sink());
+
+  // One call to add_unique per toggle, each on the collection every control with a
+  // parameter goes to and each named by its widget's name, with the five properties.
+  CHECK_EQ(fakeToggleCalls().size(), size_t{3});
+  for (size_t i = 0; i < 3; ++i) {
+    const ToggleCall& call = fakeToggleCalls()[i];
+    CHECK(call.collection == view.collectionAt(0x210));
+    CHECK(isPath(call.name, kWidgetNames[i]));
+    CHECK_EQ(call.count, size_t{5});
+    CHECK_EQ(call.values.size(), size_t{5});
+
+    CHECK(isPath(call.values[0].name, "bounds"));
+    // The click rectangle, moved into the section at y 4.5.
+    CHECK(holdsFloats(call.values[0].value,
+                      {1.055f + 0.3f * float(i), 6.35f, 0.29f, 0.32f}));
+    CHECK(isPath(call.values[1].name, "size"));
+    CHECK(holdsFloats(call.values[1].value, {0.125f}));
+    CHECK(isPath(call.values[2].name, "color"));
+    CHECK(holdsText(call.values[2].value, "osc_carrier_color"));
+    CHECK(isPath(call.values[3].name, "indicator"));
+    CHECK(holdsText(call.values[3].value, "osc_carrier_indicator_color"));
+    CHECK(isPath(call.values[4].name, "param"));
+    CHECK(holdsText(call.values[4].value, kParamNames[i]));
+  }
+
+  // One label per toggle through the plugin's own function: on the toggle's x, asked
+  // for 0.06 above where its text centre belongs, and with no colour path, so that the
+  // view's NameMaker names it like the stock ones.
+  CHECK_EQ(fakeLabelCalls().size(), size_t{3});
+  for (size_t i = 0; i < 3; ++i) {
+    const LabelCall& call = fakeLabelCalls()[i];
+    CHECK(call.view == view.view());
+    CHECK_EQ(call.text, std::string(kLabelTexts[i]));
+    CHECK_NEAR(call.size, 0.125f, 1e-6f);
+    CHECK_NEAR(call.x, 1.2f + 0.3f * float(i), 1e-6f);
+    CHECK_NEAR(call.y, 4.5f + 1.92f - 0.06f, 1e-6f);
+    // The ml::Vec2 the plugin expects: __ZTVN2ml4Vec2E + 0x10 in its vptr — unslid,
+    // no plugin being loaded here — and zero in the eight bytes addControlLabel
+    // does not read.
+    CHECK_EQ(call.vptr, reinterpret_cast<const void*>(uintptr_t{0x486e58}));
+    CHECK_EQ(call.tail, uint64_t{0});
+    CHECK(!call.hasColor);
+  }
+
+  // Every Value is destroyed once, through the object that holds it — the one whose
+  // dataPtr named it — and last to first as at the stock call site (0x5bfe8–0x5c01c):
+  // param, indicator, color, size, bounds, one toggle at a time.
+  CHECK_EQ(fakeDestroyedValues().size(), size_t{15});
+  for (size_t i = 0; i < fakeToggleCalls().size(); ++i) {
+    const ToggleCall& call = fakeToggleCalls()[i];
+    for (size_t k = 0; k < 5; ++k) {
+      CHECK(fakeDestroyedValues()[i * 5 + k] == call.values[4 - k].holder);
+    }
+  }
+
+  // One line per toggle, with the bounds it was given and its parameter.
+  CHECK_EQ(joined(lines.lines()),
+           std::string("toggle osc-fm bounds=[1.055 6.35 0.29 0.32] param=osc/fm\n"
+                       "toggle osc-am bounds=[1.355 6.35 0.29 0.32] param=osc/am\n"
+                       "toggle osc-timbre-mod bounds=[1.655 6.35 0.29 0.32] "
+                       "param=osc/timbre_mod\n"));
+}
+
+TEST(addOscToggles_places_everything_from_the_top_left_corner_of_the_section) {
+  using namespace aalto2mod::ml;
+  const Api api = fakeApi();
+  clearFakeCalls();
+  FakeCollection toggles({{-1, -1}});
+  FakeCollection labels({{-1, -1}});
+  FakeView view(toggles.collection(), labels.collection());
+  // Not where the plugin puts the oscillator: so that a missing origin shows.
+  const FakeRect rect(2.f, 1.f, 3.f, 2.5f);
+  Lines lines;
+
+  aalto2mod::addOscToggles(api, view.view(), rect.self(), lines.sink());
+
+  // The first toggle's rectangle and label point, both moved by the section's origin.
+  CHECK_EQ(fakeToggleCalls().size(), size_t{3});
+  CHECK(holdsFloats(fakeToggleCalls()[0].values[0].value, {3.055f, 2.85f, 0.29f, 0.32f}));
+  CHECK_EQ(fakeLabelCalls().size(), size_t{3});
+  CHECK_NEAR(fakeLabelCalls()[0].x, 3.2f, 1e-6f);
+  CHECK_NEAR(fakeLabelCalls()[0].y, 1.f + 1.92f - 0.06f, 1e-6f);
+  CHECK_EQ(lines.lines().front(), std::string("toggle osc-fm bounds=[3.055 2.85 0.29 0.32] "
+                                              "param=osc/fm"));
+}
+
+TEST(addOscToggles_adds_nothing_to_a_view_without_widget_collections) {
+  using namespace aalto2mod::ml;
+  const Api api = fakeApi();
+  clearFakeCalls();
+  // The word at view + 8, the object that owns the collections, is null.
+  unsigned char bareView[16] = {};
+  const FakeRect rect(0.f, 4.5f, 3.f, 2.5f);
+  Lines lines;
+
+  aalto2mod::addOscToggles(api, bareView, rect.self(), lines.sink());
+
+  CHECK(fakeToggleCalls().empty());
+  CHECK(fakeLabelCalls().empty());
+  CHECK(fakeDestroyedValues().empty());
+  CHECK_EQ(joined(lines.lines()),
+           std::string("toggle: the view holds no widget collections\n"));
+}
+
 // ---- the layout of the three toggles ---------------------------------------------------------
 
-TEST(kOscToggleLayout_is_derived_from_the_two_labels) {
+// Checks a rectangle edge by edge.
+void checkRect(const aalto2mod::Rect& rect, float x, float y, float w, float h) {
+  CHECK_NEAR(rect.x, x, 1e-6f);
+  CHECK_NEAR(rect.y, y, 1e-6f);
+  CHECK_NEAR(rect.w, w, 1e-6f);
+  CHECK_NEAR(rect.h, h, 1e-6f);
+}
+
+TEST(toggleRect_is_centred_on_the_toggle_and_covers_its_label_and_its_square) {
+  using aalto2mod::OscToggleLayout;
+  // Round numbers: labels 0.125 tall with their text centre on y 1.9, squares of 0.125
+  // with their centre on y 2.1, click rectangles 0.3 by 0.4.
+  const OscToggleLayout even{{1., 2., 3.}, 1.9, 2.1, 0.125, 0.125, 0.3, 0.4};
+
+  // The label runs from y 1.8375 to 1.9625 and the square from 2.0375 to 2.1625. The
+  // rectangle is centred on the two together, y 2.0, and on each toggle's x.
+  checkRect(aalto2mod::toggleRect(even, 0), 0.85f, 1.8f, 0.3f, 0.4f);
+  checkRect(aalto2mod::toggleRect(even, 1), 1.85f, 1.8f, 0.3f, 0.4f);
+  checkRect(aalto2mod::toggleRect(even, 2), 2.85f, 1.8f, 0.3f, 0.4f);
+
+  // The centre is measured from the label's top and the square's bottom, not between
+  // their centres: with a smaller label and a bigger square the two differ.
+  const OscToggleLayout uneven{{1.5, 2., 2.5}, 1.9, 2.2, 0.2, 0.1, 0.24, 0.5};
+  // The label ends at 1.85 and the square at 2.3: the centre is 2.075, not 2.05.
+  checkRect(aalto2mod::toggleRect(uneven, 0), 1.38f, 1.825f, 0.24f, 0.5f);
+
+  // An edge comes out as the decimal it is computed from, rounded once — the section's
+  // origin included, where one is given.
+  const OscToggleLayout placed{{1.2, 1.5, 1.8}, 1.92, 2.1, 0.125, 0.125, 0.29, 0.32};
+  checkRect(aalto2mod::toggleRect(placed, 0), 1.055f, 1.85f, 0.29f, 0.32f);
+  checkRect(aalto2mod::toggleRect(placed, 0, 2., 1.), 3.055f, 2.85f, 0.29f, 0.32f);
+}
+
+TEST(kOscToggleLayout_keeps_the_toggles_clear_of_what_surrounds_the_strip) {
   using aalto2mod::kOscToggleLayout;
-  // The bounds the probe measured for the two labels, in cells (docs/ui-geometry.md).
-  const float modulatorRight = 0.4375f + 0.5f;
-  const float modulatorY = 6.4975f;
-  const float modulatorH = 0.125f;
-  const float carrierLeft = 2.0625f;
+  const double textHalf = kOscToggleLayout.labelTextSize / 2;
+  const double squareHalf = kOscToggleLayout.toggleSize / 2;
+  // What the probe measured around the strip, in cells from the top of the oscillator
+  // section: the mod index dial's bounds end at y 6.337 between x 1.1875 and 1.8125,
+  // the panel title's start at y 6.68.
+  const double indexDialBottom = 1.837;
+  const double titleTop = 2.18;
 
-  // The row is the vertical centre of the MODULATOR label, and the labels of the
-  // toggles are set in the size of the two labels.
-  CHECK_NEAR(kOscToggleLayout.rowCenterY, modulatorY + modulatorH / 2, 1e-6f);
-  CHECK_NEAR(kOscToggleLayout.labelTextSize, 0.125f, 1e-6f);
+  // Three toggles 0.3 cells apart, between the text of MODULATOR and that of CARRIER,
+  // with the sizes of the stock labels and squares.
+  CHECK_NEAR(kOscToggleLayout.centerX[0], 1.2, 1e-9);
+  CHECK_NEAR(kOscToggleLayout.centerX[1], 1.5, 1e-9);
+  CHECK_NEAR(kOscToggleLayout.centerX[2], 1.8, 1e-9);
+  CHECK_NEAR(kOscToggleLayout.labelTextSize, 0.125, 1e-9);
+  CHECK_NEAR(kOscToggleLayout.toggleSize, 0.125, 1e-9);
+  CHECK_NEAR(kOscToggleLayout.clickW, 0.29, 1e-9);
+  CHECK_NEAR(kOscToggleLayout.clickH, 0.32, 1e-9);
 
-  // The three centres cut the strip between the two labels into four equal parts.
-  const float strip = carrierLeft - modulatorRight;
+  // The label is 0.18 above the square — the stock labels 0.19 — and its top lies
+  // below the mod index dial's bounds; the square ends above the title's.
+  CHECK_NEAR(kOscToggleLayout.toggleY - kOscToggleLayout.labelY, 0.18, 1e-9);
+  CHECK(kOscToggleLayout.labelY - textHalf >= indexDialBottom);
+  CHECK(kOscToggleLayout.toggleY + squareHalf <= titleTop);
+
+  // Every click rectangle holds its own label and square, stays between the dial
+  // above and the title below, and stops short of its neighbours'.
   for (int i = 0; i < 3; ++i) {
-    CHECK_NEAR(kOscToggleLayout.centerX[i], modulatorRight + strip * float(i + 1) / 4.f,
-               1e-6f);
+    const aalto2mod::Rect rect = aalto2mod::toggleRect(kOscToggleLayout, i);
+    const double cx = kOscToggleLayout.centerX[i];
+    const bool insideX = rect.x <= cx - squareHalf && cx + squareHalf <= rect.x + rect.w;
+    const bool labelInsideY =
+        rect.y <= kOscToggleLayout.labelY - textHalf &&
+        kOscToggleLayout.labelY + textHalf <= rect.y + rect.h;
+    const bool squareInsideY =
+        rect.y <= kOscToggleLayout.toggleY - squareHalf &&
+        kOscToggleLayout.toggleY + squareHalf <= rect.y + rect.h;
+    CHECK(insideX);
+    CHECK(labelInsideY);
+    CHECK(squareInsideY);
+    CHECK(rect.y >= indexDialBottom);
+    CHECK(rect.y + rect.h <= titleTop);
+    if (i > 0) {
+      const aalto2mod::Rect left = aalto2mod::toggleRect(kOscToggleLayout, i - 1);
+      CHECK(left.x + left.w <= rect.x);
+    }
   }
-  CHECK_NEAR(kOscToggleLayout.toggleSize, 0.1f, 1e-6f);
 }
