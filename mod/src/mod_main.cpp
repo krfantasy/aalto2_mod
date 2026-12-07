@@ -38,29 +38,13 @@ aalto2mod::Cave g_cave{0};
 
 // The params hook is the foundation of the mod: without it the three parameters do
 // not exist and running the stock constructor is the safe state. The hooks of the
-// later tasks install only when paramsHookInstalled() is true.
+// routes and of the panel install only when paramsHookInstalled() is true.
 bool g_paramsInstalled = false;
 
 // Installs the hooks, in the order that keeps every partial set safe: the parameters
 // without the routes, or the FM gate without AM and timbre, leave the plugin running
-// as the vendor's does, or with less than the mod adds. See onLoad below for when it
-// runs.
-void installHooks();
-
-}  // namespace
-
-namespace aalto2mod {
-
-// True when the params hook installed, so osc/fm, osc/am and osc/timbre_mod exist
-// and later hooks can address them.
-bool paramsHookInstalled() {
-  return g_paramsInstalled;
-}
-
-}  // namespace aalto2mod
-
-namespace {
-
+// as the vendor's does, or with less than the mod adds. onLoad below runs it and lets
+// nothing it throws out.
 void installHooks() {
   aalto2mod::logLine("aalto2mod loaded into pid " + std::to_string(::getpid()));
 
@@ -74,7 +58,8 @@ void installHooks() {
   // The cave holds no code yet, so this is where to find out whether the two protection
   // changes a hook needs can be made at all. A failure here costs nothing, and it would
   // be the same failure on a site page, where it would leave code that cannot be
-  // executed. The probe's own line above says which change failed and how.
+  // executed. The probe's own log line, written just before this one, says which
+  // change failed and how.
   if (!aalto2mod::protectionChangesWork(g_cave.next)) {
     aalto2mod::logLine("skip params, voice, after-core, timbre and osc-ui: nothing is installed");
     return;
@@ -144,6 +129,16 @@ void installHooks() {
 }
 
 }  // namespace
+
+namespace aalto2mod {
+
+// True when the params hook installed, so osc/fm, osc/am and osc/timbre_mod exist
+// and later hooks can address them.
+bool paramsHookInstalled() {
+  return g_paramsInstalled;
+}
+
+}  // namespace aalto2mod
 
 // Runs when the dylib is loaded. A patched bundle therefore installs its hooks as
 // soon as it is opened by any host, before the first plugin instance is built.

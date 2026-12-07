@@ -110,9 +110,9 @@ void initStaleWindow();
 // The voice hook's way to the entry of `osc`. The clock is read here, once per
 // oscillator invocation, and nowhere else on the audio thread. On this machine
 // mach_absolute_time() reads a counter register in user space: no system call, no
-// lock. Its one system call is on the path for a clock that the kernel has not
-// calibrated; this machine's is (the state in its commpage measures 3), so that path
-// is not taken.
+// lock. It has one system call, on the path for a clock the kernel has not
+// calibrated; the kernel has calibrated this machine's (the state byte in the
+// commpage is 3 here), so that path is not taken.
 inline OscState& stateFor(const void* osc) {
   return stateForAt(g_oscTable, osc, mach_absolute_time(),
                     g_staleTicks.load(std::memory_order_relaxed));

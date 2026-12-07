@@ -4,13 +4,16 @@
 
 // The voice hook body. aalto2mod_stub_voice calls the extern "C" alias below, just
 // before the plugin's own call of AaltoOscillator::operator() in processVoice, with
-// the oscillator (`voice + 0x160`), the synthesizer and the 8-row input buffer of
-// the block.
+// the oscillator (`x19 + 0x160`, which is voice + 0x4b0), the synthesizer and the
+// 8-row input buffer of the block.
 //
 // Audio thread: no allocation, no lock, no log, no throw, and nothing initialised
 // here on the first call — the table is zero-initialised static storage claimed by
-// one compare-exchange, the parameter paths are compile-time constants and the
-// plugin-call table was warmed by the load constructor.
+// one compare-exchange, its stale window was set by the load constructor, the
+// parameter paths are compile-time constants and the plugin-call table was warmed
+// by the load constructor. The one clock read of the audio path is made here, once
+// per call, in stateFor: mach_absolute_time(), a counter register read in user
+// space on this machine.
 //
 // Four voices pass here per 64-frame host block, from any number of plugin
 // instances on parallel threads, so every value lives in the oscillator's own

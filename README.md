@@ -22,7 +22,7 @@ timbre routes change nothing.
   preset sounds exactly as before. The test suite proves it for the default patch, at
   44.1 and 48 kHz, and for one patch with several knobs away from their defaults (timbre,
   noise, waveshape and an envelope). The rest follows: with the default toggles the hooks
-  write nothing, whatever the patch is.
+  change nothing in the oscillator's buffers, whatever the patch is.
 - The three are real parameters: the host lists them under the names above, they are
   saved with the preset and they can be automated.
 - **On the panel**: three small squares with the captions `fm`, `am` and `timbre`, from
@@ -122,11 +122,13 @@ To install into another folder: `AALTO2MOD_INSTALL_DIR=/some/folder tools/instal
 No question is asked for other folders. `AALTO2MOD_BACKUP_DIR` moves the backup folder
 the same way; the tests use both.
 
-**Keep a second copy of the backup, outside the repository.** After the install, `backup/`
-and `build/pristine/` hold the only copies of the vendor's bundle that this repository can
-use: the bundle in the plugin folder is the modded one. Both folders are ignored by git,
-and `git clean -fdx` deletes everything git ignores. So copy `backup/Aalto 2.vst3.orig`
-somewhere else, and do not clean ignored files. Without the backup,
+**Keep a second copy of the backup, outside the repository.** The scripts use two copies
+of the vendor's bundle: `backup/Aalto 2.vst3.orig`, which `tools/restore_original.sh`
+restores from, and `build/pristine/Aalto 2.vst3`, which `tools/bundles.py` makes the
+modded bundle from. After the install the bundle in the plugin folder is the modded one.
+Every copy of the vendor's bundle that this repository holds is ignored by git, and
+`git clean -fdx` deletes everything git ignores. So copy `backup/Aalto 2.vst3.orig`
+somewhere outside the repository, and do not clean ignored files: without the backup,
 `tools/restore_original.sh` has nothing to restore from.
 
 ## Restore

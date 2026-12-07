@@ -137,13 +137,12 @@ The capture allows two readings of them, and does not say which is right:
 
 1. The plugin draws these things below what it is given. The layout was chosen with
    this reading.
-2. The corner of the capture is 3 to 4 px too high. For it speaks that the same shift,
-   0.036 to 0.056 cells, shows on four things that have nothing to do with one another:
-   a stock toggle's square against the centre of its bounds, the body of a caption
-   against the centre of its bounds, the capitals of a label against theirs, and the
-   drawn bottom of the mod index dial against the end of its bounds. And it shows not at
-   all in x. The host window is 592 px high; take off its title bar of 28 px and the
-   grid's 7 × 80 px, and 4 px are left unaccounted.
+2. The corner of the capture is 3 to 4 px too high. For it speaks that the shift is of
+   one size, 0.036 to 0.056 cells, on things that have nothing to do with one another:
+   the square of a stock toggle against the centre of its bounds, the body of a caption
+   against the centre of its bounds, and the capitals of a label against theirs. And the
+   host window is 592 px high: take off its title bar of 28 px and the grid's 7 × 80 px,
+   and 4 px are left unaccounted.
 
 Under the second reading everything drawn is 3 to 4 px higher than the cells above say,
 measured against the bounds the probe reads. The distances between one drawn thing and
