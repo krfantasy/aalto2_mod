@@ -19,18 +19,23 @@ struct RawVector {
   void** cap;
 };
 
+// How many properties one toggle parameter is described by.
+constexpr size_t kDescriptionValueCount = 4;
+
 // The four properties of one toggle parameter, in the stock order of seq/loop:
 // name (text), range (float array {0, 1}), real_default (float), automatable (int 1).
 // The last is what puts the parameter in the host's list.
 //
-// The values are destroyed by the caller with api.valueDtor once the tree has copied
-// them, through the object that holds them — never through a bitwise copy, whose
-// dataPtr still points at the original (see addModParamDescriptions).
-std::array<ml::NamedValue, 4> makeDescription(const ml::Api& api, const char* name,
-                                              float realDefault);
+// The values are built in the storage given, `values`, and never moved: an inline
+// Value's dataPtr points at the Value itself, so it has to be built where it stays. The
+// caller destroys them with api.valueDtor once the tree has copied them, through the
+// object that holds them — never through a bitwise copy, whose dataPtr still points at
+// the original (see addModParamDescriptions).
+void makeDescription(const ml::Api& api, std::array<ml::NamedValue, kDescriptionValueCount>& values,
+                     const char* name, float realDefault);
 
 // Pushes `tree` at the end of `vector`, growing it the way libc++'s vector does:
-// ::operator new for the new buffer and std::free for the old one, capacity
+// ::operator new for the new buffer and ::operator delete for the old one, capacity
 // max(2 * capacity, size + 1).
 void appendDescription(RawVector& vector, void* tree);
 

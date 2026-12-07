@@ -4,7 +4,6 @@
 #include "log.hpp"
 
 #include <cstddef>
-#include <cstdlib>
 #include <cstring>
 #include <new>
 
@@ -16,21 +15,20 @@ namespace aalto2mod {
 constexpr const char* kModParamNames[3] = {"osc/fm", "osc/am", "osc/timbre_mod"};
 constexpr float kModParamDefaults[3] = {1.0f, 0.0f, 0.0f};
 
-std::array<ml::NamedValue, 4> makeDescription(const ml::Api& api, const char* name,
-                                              float realDefault) {
-  // Zeroed first: an empty Path and an undefined Value under every entry. With the
-  // return-slot construction (NRVO) the values live exactly where the caller reads
-  // and destroys them, keeping every inline dataPtr self-consistent.
-  std::array<ml::NamedValue, 4> description{};
-  description[0].name = api.runtimePath("name");
-  api.valueFromCString(&description[0].value, name);
-  description[1].name = api.runtimePath("range");
-  api.valueFromFloats(&description[1].value, {0.f, 1.f});
-  description[2].name = api.runtimePath("real_default");
-  api.valueFromFloat(&description[2].value, realDefault);
-  description[3].name = api.runtimePath("automatable");
-  api.valueFromInt(&description[3].value, 1);
-  return description;
+void makeDescription(const ml::Api& api,
+                     std::array<ml::NamedValue, kDescriptionValueCount>& values,
+                     const char* name, float realDefault) {
+  // Zeroed first: an empty Path and an undefined Value under every entry. Each Value
+  // is then constructed where it stays, so its dataPtr points at itself.
+  values.fill(ml::NamedValue{});
+  values[0].name = api.runtimePath("name");
+  api.valueFromCString(&values[0].value, name);
+  values[1].name = api.runtimePath("range");
+  api.valueFromFloats(&values[1].value, {0.f, 1.f});
+  values[2].name = api.runtimePath("real_default");
+  api.valueFromFloat(&values[2].value, realDefault);
+  values[3].name = api.runtimePath("automatable");
+  api.valueFromInt(&values[3].value, 1);
 }
 
 void appendDescription(RawVector& vector, void* tree) {
@@ -42,8 +40,8 @@ void appendDescription(RawVector& vector, void* tree) {
 
   // libc++ growth: new capacity = max(2 * capacity, size + 1) elements. The element
   // count is tiny here, so the size_t overflow checks of the real vector are left
-  // out. The plugin's own vector code frees the final buffer with operator delete,
-  // which pairs with ::operator new the way libc++ pairs them.
+  // out. The buffers come from ::operator new and go back through ::operator delete,
+  // as the plugin's own vector does: it frees its final buffer with operator delete.
   const size_t size = static_cast<size_t>(vector.end - vector.begin);
   size_t capacity = size * 2;
   if (capacity < size + 1) {
@@ -52,7 +50,7 @@ void appendDescription(RawVector& vector, void* tree) {
   void** fresh = static_cast<void**>(::operator new(capacity * sizeof(void*)));
   if (vector.begin != nullptr) {
     std::memcpy(fresh, vector.begin, size * sizeof(void*));  // pointers move bitwise
-    std::free(vector.begin);
+    ::operator delete(vector.begin);
   }
   fresh[size] = tree;
   vector.begin = fresh;
@@ -65,8 +63,9 @@ void addModParamDescriptions(const ml::Api& api, RawVector* list) {
     return;
   }
   for (size_t i = 0; i < 3; ++i) {
-    std::array<ml::NamedValue, 4> description =
-        makeDescription(api, kModParamNames[i], kModParamDefaults[i]);
+    // The properties live here until the plugin has copied them.
+    std::array<ml::NamedValue, kDescriptionValueCount> description{};
+    makeDescription(api, description, kModParamNames[i], kModParamDefaults[i]);
 
     // The initializer_list copies the entries bitwise into its backing array, and
     // those copies are raw bytes as far as this code is concerned: the compiler

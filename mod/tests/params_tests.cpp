@@ -7,7 +7,9 @@
 
 #include <array>
 #include <cstdlib>
+#include <cstdint>
 #include <cstring>
+#include <new>
 
 namespace {
 
@@ -36,7 +38,9 @@ int intOf(const Value& v) {
 
 TEST(makeDescription_builds_a_parameter_like_the_stock_toggles) {
   const aalto2mod::ml::Api api = aalto2mod::ml::fakeApi();
-  const std::array<NamedValue, 4> desc = aalto2mod::makeDescription(api, "osc/fm", 1.f);
+  // Built into the storage given, which is where every value then stays.
+  std::array<NamedValue, aalto2mod::kDescriptionValueCount> desc{};
+  aalto2mod::makeDescription(api, desc, "osc/fm", 1.f);
 
   // The four entries, in the stock order of the seq/loop toggle parameter.
   CHECK(samePath(desc[0].name, aalto2mod::ml::makePath("name")));
@@ -62,6 +66,12 @@ TEST(makeDescription_builds_a_parameter_like_the_stock_toggles) {
   CHECK_EQ(desc[3].value.type, aalto2mod::ml::kInt);
   CHECK_EQ(desc[3].value.sizeInBytes, 4u);
   CHECK_EQ(intOf(desc[3].value), 1);
+
+  // An inline Value's dataPtr is the Value itself, the one in this storage: nothing
+  // here was copied out of the function that built it.
+  for (const NamedValue& entry : desc) {
+    CHECK_EQ(entry.value.dataPtr, static_cast<const void*>(&entry.value));
+  }
 }
 
 TEST(appendDescription_grows_an_empty_vector) {
@@ -76,4 +86,23 @@ TEST(appendDescription_grows_an_empty_vector) {
 
   std::free(vector.begin);
   std::free(tree);
+}
+
+TEST(appendDescription_doubles_a_full_vector_and_keeps_what_was_in_it) {
+  // A vector that is full: one tree in a buffer from ::operator new, as the plugin's
+  // vectors are. The second tree goes to a buffer of twice the capacity, and the old
+  // buffer is released the way it was allocated.
+  void** const buffer = static_cast<void**>(::operator new(sizeof(void*)));
+  void* const kept = reinterpret_cast<void*>(uintptr_t{1});  // only the pointer moves
+  buffer[0] = kept;
+  aalto2mod::RawVector vector{buffer, buffer + 1, buffer + 1};
+
+  void* const added = reinterpret_cast<void*>(uintptr_t{2});
+  aalto2mod::appendDescription(vector, added);
+
+  CHECK_EQ(vector.end - vector.begin, static_cast<ptrdiff_t>(2));
+  CHECK_EQ(vector.cap - vector.begin, static_cast<ptrdiff_t>(2));
+  CHECK_EQ(vector.begin[0], kept);
+  CHECK_EQ(vector.begin[1], added);
+  ::operator delete(vector.begin);
 }
