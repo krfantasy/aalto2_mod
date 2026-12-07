@@ -21,9 +21,10 @@ built on:
    with the voice and the core helper in agreement.
 5. Geometry, derived — never hard-coded — from every scenario's index_param.txt:
    8 processCore calls and 4 oscillator invocations per 64-frame host block, 2
-   core calls per voice block, over a render of 151 host blocks. The core sample
-   rate follows from the pitch scenario: row5 and in1 of the sounding voice read
-   note / rate at both notes.
+   core calls per voice block, over a render of 151 host blocks. The pitch
+   scenario adds that row5 and in1 of the sounding voice read note / 48000 at
+   both notes: the default patch sounds an octave below concert pitch, so notes
+   69 and 81 are 220 Hz and 440 Hz.
 6. The input rows are in real knob units: row3 follows the index knob and row4
    the timbre knob.
 
@@ -73,7 +74,10 @@ HOST_BLOCK = 64
 RENDER_SECONDS = 0.2
 WARM_UP_BLOCKS = 1
 HOST_BLOCKS = WARM_UP_BLOCKS + round(RENDER_SECONDS * HOST_RATE / HOST_BLOCK)  # 151
-NOTE_HZ = {"base": 440.0, "pitch": 880.0}  # notes 69 and 81
+# The two notes the pitch scenarios play, at the frequencies the default patch sounds
+# them: an octave below concert pitch (measured on the pristine plugin,
+# tools/test_dsp.py).
+NOTE_HZ = {"base": 220.0, "pitch": 440.0}  # notes 69 and 81
 
 
 def f32(path: Path) -> list[float]:
@@ -442,13 +446,14 @@ def main() -> int:
         pitch, base = choices["pitch"], choices["base"]
         notes = (("pitch", pitch, NOTE_HZ["pitch"]), ("base", base, NOTE_HZ["base"]))
         # The sounding voice's increments: row5 of its input rows and in1 of its core call.
+        # Each is the note's frequency over the host rate: so much phase per host sample.
         row5 = {name: mean(choice.rows.get("row5", [])) for name, choice, _ in notes}
         in1 = {name: mean(choice.core.get("in1", [])) for name, choice, _ in notes}
-        rates: list[float] = []
+        over_rate: list[float] = []
         if pitch.voice is not None and all(row5.values()) and all(in1.values()):
             for name, _, hz in notes:
-                rates += [hz / row5[name], hz / in1[name]]
-        if rates and all(abs(r - rate) <= RATE_TOLERANCE * rate for r in rates):
+                over_rate += [hz / row5[name], hz / in1[name]]
+        if over_rate and all(abs(r - HOST_RATE) <= RATE_TOLERANCE * HOST_RATE for r in over_rate):
             outcomes.append(
                 f"PASS 5: geometry derived from index_param.txt: {core_lines} core lines and "
                 f"{voice_lines} voice lines per render over {HOST_BLOCKS} host blocks = "
@@ -456,26 +461,28 @@ def main() -> int:
                 f"invocations per {HOST_BLOCK}-frame host block, {calls_per_voice} core calls "
                 f"per voice block; the core sample rate is {rate:.0f} per second per voice "
                 f"({calls_per_voice} x {samples} x {HOST_RATE} / {HOST_BLOCK}), and row5 and "
-                f"in1 of the sounding voice read note / rate at both notes ({row5['pitch']:.9g} "
-                f"at 880 Hz, {row5['base']:.9g} at 440 Hz).")
+                f"in1 of the sounding voice read note / {HOST_RATE} at both notes "
+                f"({row5['pitch']:.9g} at {NOTE_HZ['pitch']:.0f} Hz, {row5['base']:.9g} at "
+                f"{NOTE_HZ['base']:.0f} Hz).")
             facts.append(
                 f"- Geometry (derived from index_param.txt): **{calls_per_block} processCore "
                 f"calls and {voices_per_block} oscillator invocations per {HOST_BLOCK}-frame host "
                 f"block**, {calls_per_voice} core calls of {samples} samples per voice block — "
                 f"{core_lines} core lines and {voice_lines} voice lines over {HOST_BLOCKS} host "
                 f"blocks (one warm-up, {HOST_BLOCKS - 1} note blocks). Core sample rate "
-                f"**{rate:.0f} per second per voice**, cross-checked on the pitch scenario: "
-                f"row5 and in1 read note / rate at both notes. The earlier record of 4 calls per "
-                "host block and 192,000 samples per second counted voice lines as core calls.")
+                f"**{rate:.0f} per second per voice**. On the pitch scenario, row5 and in1 of the "
+                f"sounding voice read note / {HOST_RATE} at both notes, {NOTE_HZ['base']:.0f} Hz "
+                f"and {NOTE_HZ['pitch']:.0f} Hz. The earlier record of 4 calls per host block and "
+                "192,000 samples per second counted voice lines as core calls.")
         else:
             shown = ", ".join(f"{name}: row5 {show(row5[name])}, in1 {show(in1[name])}"
                               for name, _, _ in notes)
             outcomes.append(
                 f"FAIL 5: the counts are 8 / 4 / 2, but row5 and in1 do not read note / "
-                f"{rate:.0f} at both notes ({shown}); the pitch scenario's sounding voice "
+                f"{HOST_RATE} at both notes ({shown}); the pitch scenario's sounding voice "
                 "is identified" if pitch.voice is not None else
                 f"FAIL 5: the counts are 8 / 4 / 2, but the pitch scenario has no identifiable "
-                f"sounding voice, so the core sample rate cannot be cross-checked.")
+                "sounding voice, so the pitch increments cannot be checked.")
     else:
         found = ", ".join(f"{name}: {entry[2]}" for name, entry in geometry.items())
         outcomes.append(f"FAIL 5: geometry derived from index_param.txt is not 8 / 4 / 2 "
