@@ -144,14 +144,15 @@ bool fmGateCloses(const OscState& st);
 // first of them as processVoice laid them out, so this sets the 64 floats of row
 // kRowIndex to zero and touches nothing else.
 //
-// What a step on that row does to the sound is the plugin's own: the row passes
-// through the oscillator's smoother, which attacks fast and releases slowly like a
-// vactrol. So when the gate closes mid-note the modulation fades out over about
-// twenty milliseconds, and when it opens the modulation is at full depth within a
-// millisecond or two. Either way the waveform itself never steps: no
-// sample-to-sample jump larger than the one the FM sound makes anyway. A row zeroed
-// from the start behaves exactly like an index of zero (the FM-off render is
-// bit-identical to it).
+// What a step on that row does to the sound is the plugin's own. Measured at the
+// full index knob: when the gate closes mid-note the modulation fades out over about
+// 20 ms, and when it opens the modulation is back within about 2 ms. Moving the index
+// knob itself takes about 25 ms to get 95 % of the way, on either edge. The gate does
+// not go through that ramp: the knob's value in the store is already at its target
+// when the toggle moves. Either way the waveform never steps: no jump between two
+// samples larger than the ones the FM sound makes anyway (tools/test_dsp.py, the FM
+// toggle edges). A row zeroed from the start behaves exactly like an index of zero
+// (the FM-off render is bit-identical to it).
 //
 // With the gate open, or when `rows` is null, nothing is written. The entry is never
 // modified: the AM and timbre routes keep reading the index from it.

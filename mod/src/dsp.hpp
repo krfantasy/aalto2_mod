@@ -12,8 +12,7 @@
 namespace aalto2mod {
 
 // The samples one AaltoOscillator::processCore call writes: 64, at the core's rate of
-// 96,000 samples per second per voice (kRampPerSample is per one of these). The
-// brief's kBlockSize2x.
+// 96,000 samples per second per voice (kRampPerSample is per one of these).
 inline constexpr int kCoreBlockSamples = 64;
 
 // The depth the mod index knob stands for, as the parameter store reads it: real

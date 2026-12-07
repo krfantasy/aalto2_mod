@@ -23,7 +23,7 @@ constexpr size_t kBlock = static_cast<size_t>(aalto2mod::kCoreBlockSamples);
 constexpr float kRamp = aalto2mod::kRampPerSample;
 static_assert(kBlock == 64);
 
-// The threshold the smoother snaps at (ruling R5), as the tests see it.
+// The threshold the smoother snaps at, as the tests see it.
 constexpr float kSnap = 1e-6f;
 
 // The largest change one sample can make in the tests below: |carrier * mod - carrier|
@@ -97,7 +97,7 @@ void fillAwkward(float (&carrier)[kBlock], float (&mod)[kBlock]) {
 }
 
 // The crossfade factor after `samples` steps from `start` toward `target`, by the
-// formula of the ruling and in double: the reference the float code is held to.
+// smoother's formula and in double: the reference the float code is held to.
 double referenceR(double start, double target, size_t samples) {
   double r = start;
   for (size_t i = 0; i < samples; ++i) {
@@ -115,7 +115,7 @@ void fillBlock(float (&block)[kBlock], float value) {
 
 TEST(depthFromIndex_is_linear_and_clamped) {
   using aalto2mod::depthFromIndex;
-  // The five points of the brief.
+  // The knob at zero, at half, at the full scale, and beyond either end.
   CHECK_EQ(depthFromIndex(0.f), 0.f);
   CHECK_EQ(depthFromIndex(5.5f), 0.5f);
   CHECK_EQ(depthFromIndex(11.f), 1.f);

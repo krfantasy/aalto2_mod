@@ -123,9 +123,8 @@ std::string logText() {
 }  // namespace
 
 TEST(encodeBranch_matches_the_arm64_encoding) {
-  // The brief wrote 0x141B82C9 here, which contradicts its own comment: Apple's
-  // assembler and disassembler both give 0x14000000 | 0xB82C9 == 0x140B82C9 for a
-  // branch from 0x17665C to 0x457180.
+  // Apple's assembler and disassembler both give 0x14000000 | 0xB82C9 == 0x140B82C9
+  // for a branch from 0x17665C to 0x457180.
   CHECK_EQ(encodeBranch(0x17665C, 0x457180), 0x140B82C9u);   // (0x457180 - 0x17665C) >> 2 == 0xB82C9
   CHECK_EQ(encodeBranch(0x457180, 0x457180), 0x14000000u);
 }

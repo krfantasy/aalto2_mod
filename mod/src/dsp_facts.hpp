@@ -1,8 +1,8 @@
 #pragma once
 
-// Facts measured by the oscillator probe (Task 7), as ruled on the measurement. The
-// numbers are in docs/probe-results.md; tools/analyze_probe.py re-derives them from
-// the dumps and exits non-zero when a scenario stops matching.
+// Facts measured by the oscillator probe (Task 7 of the plan). The numbers are in
+// docs/probe-results.md; tools/analyze_probe.py re-derives them from the dumps and
+// exits non-zero when a scenario stops matching.
 
 namespace aalto2mod {
 

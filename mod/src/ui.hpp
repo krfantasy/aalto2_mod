@@ -109,8 +109,10 @@ struct WidgetWalk {
 // Calls visit(widget), in key order, for every node of `collection` that holds a widget,
 // and returns what it walked. A node without one is stepped over. A collection nothing
 // was ever added to holds a null Tree and is walked zero times. The walk ends at the end
-// node, and never steps further than the node count the tree claims: a tree that loops
-// cannot keep the GUI thread for good.
+// node, and never takes more steps than the node count the tree claims. That bound is
+// on the steps only: inside one step, the descent to the leftmost node and the climb up
+// from a parent follow the tree's pointers as far as those go, without a limit of
+// their own.
 template <class Visitor>
 WidgetWalk forEachWidget(const void* collection, Visitor&& visit) {
   const auto* const* slot = static_cast<const WidgetTree* const*>(collection);

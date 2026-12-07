@@ -28,8 +28,9 @@ _aalto2mod_stub_ctor:
 // The voice hook stub. installHook replaces the word at kSiteVoice (0x27c14,
 // `add x0, x19, #0x160`, the `this` of the oscillator call at 0x27c20) with a
 // branch to a cave veneer, and the veneer jumps here. In AaltoSynth::processVoice,
-// x22 is the AaltoSynth*, x19 the voice, and just before this site the stock code
-// zeroed v3..v7 and v16..v24 (the scratch state the oscillator call expects).
+// x22 is the AaltoSynth*, x19 the voice at +0x350 (so that x19 + 0x160 is the
+// oscillator, at voice + 0x4b0), and just before this site the stock code zeroed
+// v3..v7 and v16..v24 (the scratch state the oscillator call expects).
 //
 // Register state at this site: x30 is dead (processVoice saved its return address
 // in its prologue), so the bl below may clobber it; x8 held sp + 0x1040, the 2-row

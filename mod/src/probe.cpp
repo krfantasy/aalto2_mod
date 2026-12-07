@@ -36,10 +36,10 @@ constexpr const char* kRowNames[kRowCount] = {
 // calls and the voice dumps carry every second number: voice 1, core 1, core 2,
 // voice 3, core 3, core 4, …
 //
-// The plan's numbering wanted to start at 1 with the first call that sees the note,
-// but a hook cannot see note events. In the offline harness calls 1..8 belong to the
-// discarded warm-up block, whose oscillators run too, with the default knob values;
-// the note phase starts at call 9.
+// The count starts at 1 with the first call the plugin makes, not with the first call
+// that sees a note: a hook cannot see note events. In the offline harness calls 1..8
+// belong to the discarded warm-up block, whose oscillators run too, with the default
+// knob values; the note phase starts at call 9.
 uint64_t g_callCount = 0;
 
 // One enable flag per name, for parsing AALTO2MOD_PROBE_BUFFERS.

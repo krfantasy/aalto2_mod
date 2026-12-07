@@ -49,12 +49,6 @@ inline constexpr uint32_t kSiteVoice = 0x27c14;  // add x0, x19, #0x160
 inline constexpr uint32_t kWordVoice = 0x91058260;
 inline constexpr uint32_t kReturnVoice = 0x27c18;
 
-// AaltoOscillator::processCore(): the head of the first loop, which loads the two
-// phase accumulators and then reads in6, the modulator pitch increment.
-inline constexpr uint32_t kSiteCoreFm = 0x17665c;  // ldp w13, w12, [x0]
-inline constexpr uint32_t kWordCoreFm = 0x2940300d;
-inline constexpr uint32_t kReturnCoreFm = 0x176660;
-
 // AaltoOscillator::processCore(): after the first loop, where the phases are stored
 // back into the oscillator.
 inline constexpr uint32_t kSiteCoreTimbre = 0x17674c;  // stp w13, w12, [x21]
@@ -212,9 +206,6 @@ inline constexpr uint32_t kOscFrameIn8 = 0x960;
 inline constexpr uint32_t kOscFrameIn9 = 0x760;
 // [sp + 0x4d0] holds the pointer to the buffer that keeps the modulator.
 inline constexpr uint32_t kOscFrameOutPointer = 0x4d0;
-// [sp + 0x38]: the oscillator. operator() keeps its `this` there (0x178f38) and
-// loads it into x0 before each of its two processCore calls (0x17a660).
-inline constexpr uint32_t kOscFrameThis = 0x38;
 
 // ---- AaltoSynth::processVoice ----------------------------------------------------------------
 

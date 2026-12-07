@@ -7,8 +7,8 @@ namespace aalto2mod {
 // One hook installation. The instruction word at `site` is replaced with a branch to a
 // 16-byte veneer taken from the cave, and the veneer jumps to `stub`. `expectedWord` is
 // the instruction that must already be at `site`: a different build is skipped, never
-// patched. Addresses are runtime addresses; the plan's unslided constants are turned
-// into runtime ones with pluginImageBase() before they get here.
+// patched. Addresses are runtime addresses; the unslided constants of aalto_build.hpp
+// are turned into runtime ones with pluginImageBase() before they get here.
 struct HookSpec {
   uintptr_t site;
   uint32_t expectedWord;
