@@ -1,6 +1,8 @@
-"""Patch a copy of the Aalto 2 bundle so that its arm64 slice loads libaalto2mod.dylib."""
+"""Patch a copy of the Aalto 2 bundle so that its arm64 slice loads libaalto2mod.dylib,
+and name what a bundle is: the vendor's build, a modded one, anything else."""
 
 import hashlib
+import os
 import shutil
 import struct
 import subprocess
@@ -15,6 +17,12 @@ NAME_OFFSET = 24
 # __text, the first section of the arm64 slice. Load commands must end before it.
 FIRST_SECTION = 0x5F78
 LOAD_PATH = "@loader_path/" + bundles.DYLIB_NAME
+
+# What `classify` names a bundle.
+VENDOR = "vendor"
+MODDED = "modded"
+UNKNOWN = "unknown"
+MISSING = "missing"
 
 
 class BuildMismatch(Exception):
@@ -32,6 +40,56 @@ def read_build(bundle: Path) -> bytes:
     if digest != bundles.WHOLE_SHA256:
         raise BuildMismatch(f"{executable}: sha256 {digest}, expected {bundles.WHOLE_SHA256}")
     return data
+
+
+def loads_mod(arm64: bytes) -> bool:
+    """Whether the thin arm64 slice `arm64` has an `LC_LOAD_DYLIB` of the mod's dylib: the
+    one command `add_load_dylib` appends, and what makes a bundle a modded one.
+
+    Read with bounds of its own, not through `bundles.load_commands`: the slice can be
+    any bytes, and a command list that does not end must not keep this reading.
+    """
+    ncmds, sizeofcmds = bundles.header(arm64)
+    offset, end = 32, 32 + sizeofcmds
+    if end > len(arm64):
+        return False
+    for _ in range(ncmds):
+        if offset + 8 > end:
+            return False
+        cmd, cmdsize = struct.unpack_from("<II", arm64, offset)
+        if cmdsize < 8 or offset + cmdsize > end:
+            return False
+        if cmd == LC_LOAD_DYLIB:
+            name_offset = struct.unpack_from("<I", arm64, offset + 8)[0]
+            name = arm64[offset + name_offset:offset + cmdsize].split(b"\0", 1)[0]
+            if name == LOAD_PATH.encode():
+                return True
+        offset += cmdsize
+    return False
+
+
+def classify(bundle: Path) -> str:
+    """What is at `bundle`, read from its main executable: `VENDOR` when it is Aalto 2
+    2.0.3 as shipped, by the SHA-256 of the whole binary; `MODDED` when its arm64 slice
+    loads the mod's dylib; `MISSING` when nothing is at the path; `UNKNOWN` for anything
+    else that is there, a folder without the executable included.
+
+    tools/install_mod.sh and tools/restore_original.sh replace a bundle only after
+    naming it `VENDOR` or `MODDED`, so nothing else is ever removed by them.
+    """
+    if not os.path.lexists(bundle):
+        return MISSING
+    executable = bundle / bundles.EXECUTABLE
+    if not executable.is_file():
+        return UNKNOWN
+    data = executable.read_bytes()
+    if hashlib.sha256(data).hexdigest() == bundles.WHOLE_SHA256:
+        return VENDOR
+    try:
+        # Not a universal file, one without an arm64 slice, or a malformed one: unknown.
+        return MODDED if loads_mod(bundles.slice(data, "arm64")) else UNKNOWN
+    except (ValueError, KeyError, struct.error):
+        return UNKNOWN
 
 
 def add_load_dylib(arm64: bytes, name: str) -> bytes:

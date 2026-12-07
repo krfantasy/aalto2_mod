@@ -1,0 +1,192 @@
+# aalto2mod
+
+FM, AM and timbre toggles for Aalto 2. A binary mod of the owner's own licensed copy of
+Madrona Labs Aalto 2 (VST3, build 2.0.3, Apple Silicon), for **personal use only**: do not
+distribute it, neither the modded plugin nor the backup of the vendor's bundle. The
+licence code is untouched.
+
+## What it adds
+
+Three toggles in the Complex Oscillator. Each switches one route of the modulation
+oscillator to the carrier: to its pitch, its amplitude or its timbre. The **mod index**
+knob is the depth they all share: half the knob is half the depth, and at zero the AM and
+timbre routes change nothing.
+
+| Toggle | Parameter | Default | Switched on |
+|---|---|---|---|
+| `fm` | `osc/fm` | on | The stock behaviour: the mod index knob sets the pitch modulation. Switched **off**, the mod index no longer reaches the carrier's pitch; the modulation fades out over about 20 ms and is back within about 2 ms. |
+| `am` | `osc/am` | off | Ring modulation: the carrier is crossfaded toward the carrier times the modulator. |
+| `timbre` | `osc/timbre_mod` | off | The modulator is added to the carrier's fold amount, around the timbre knob's position. At the full mod index it swings half the knob's range to either side. |
+
+- With the defaults the plugin renders bit for bit as the vendor's does, so every existing
+  preset sounds exactly as before. The test suite checks it.
+- The three are real parameters: the host lists them under the names above, they are
+  saved with the preset and they can be automated.
+- **On the panel**: three small squares with the captions `fm`, `am` and `timbre`, from
+  left to right, in the bottom row of the Complex Oscillator between the MODULATOR and
+  CARRIER labels. The square is the control; clicking its caption does not toggle, as
+  with the stock toggles. No stock widget is moved.
+- Switching AM or timbre during a held note is a crossfade, without a click: about 8 ms
+  for AM; for timbre about 40 ms in all, the plugin's own smoothing of the fold stage
+  included.
+
+## What you need
+
+- macOS on Apple Silicon, with Aalto 2 **2.0.3** (VST3) installed in
+  `/Library/Audio/Plug-Ins/VST3`. No other build is accepted ("One build only" below).
+- Xcode's command line tools, CMake 3.21 or newer, and `python3` on the PATH. Only its
+  standard library is used.
+- The VST3 SDK (3.7.11). Its place is per machine: `cmake/vst3sdk.local.cmake` names it
+  and is never committed; without that file it is looked for at `third_party/vst3sdk`.
+
+All scripts below find the repository from their own place, so they run from any folder.
+
+## Build
+
+```sh
+tools/build.sh
+```
+
+This builds the mod, makes the two bundles under `build/`, builds the editor host when
+the build tree has it, and runs the full test suite. It stops at the first failure with a
+non-zero exit status.
+
+| Path | What it is |
+|---|---|
+| `build/libaalto2mod.dylib` | the mod itself |
+| `build/pristine/Aalto 2.vst3` | a copy of the vendor's bundle |
+| `build/modded/Aalto 2.vst3` | that copy, with one load command added to its arm64 slice and the dylib inside |
+| `backup/Aalto 2.vst3.orig` | the backup of the vendor's bundle that `tools/install_mod.sh` keeps |
+
+## Test
+
+```sh
+tools/run_tests.sh
+```
+
+This builds, makes sure that no part of the build is older than its sources, then runs
+the C++ unit tests and the Python tests. The Python tests render notes through an
+offline VST3 host (`harness/`) and compare them with the vendor's plugin bit for bit,
+and run the install and restore scripts on temporary folders. A pass ends with
+`PASSED … FAILED 0` and `OK`.
+
+## The editor without Live
+
+From the repository's folder:
+
+```sh
+cmake --build build --target editorhost
+arch -arm64 build/bin/Release/editorhost.app/Contents/MacOS/editorhost "$PWD/build/modded/Aalto 2.vst3"
+```
+
+The VST3 SDK's editor host opens the modded editor: the toggles can be seen and clicked.
+The program stays in the foreground; stop it when done. The target exists when the build
+tree was configured with `-DSMTG_ENABLE_VST3_HOSTING_EXAMPLES=ON`. `cmake --build build
+--target clean` removes the host's program; the command above makes it again.
+
+## Install
+
+1. Quit Live and every other program that uses VST3 plugins.
+2. Run `tools/build.sh` once, so that `build/modded` is current.
+3. Run `tools/install_mod.sh`, as yourself. Not with `sudo`: the script asks for your
+   password by itself where it needs it.
+4. It says what it is about to do. Because the target is the real plugin folder, it asks
+   for `y` before it does anything.
+5. Start Live and let it rescan the plugins.
+
+What the script does:
+
+- It refuses a bundle that is neither the vendor's 2.0.3 nor a modded one, and leaves it
+  untouched: that could be a newer Aalto 2.
+- The first time, it copies the vendor's bundle to `backup/Aalto 2.vst3.orig` and checks
+  the copy by the SHA-256 of its binary. A later run checks that backup and never
+  overwrites it. A modded bundle is replaced only while that backup is there, because
+  `tools/restore_original.sh` restores from it.
+- It copies the modded bundle into the folder beside the old one and checks the copy.
+  Two renames then exchange the two, and the old one is removed last: the folder holds a
+  bundle at every moment.
+- The vendor's bundle belongs to root, so the script asks for the password once, before
+  it changes anything. On a folder that is yours it does not.
+- It prints the SHA-256 of the binary it installed, and how to undo the install.
+
+To install into another folder: `AALTO2MOD_INSTALL_DIR=/some/folder tools/install_mod.sh`.
+No question is asked for other folders. `AALTO2MOD_BACKUP_DIR` moves the backup folder
+the same way; the tests use both.
+
+## Restore
+
+```sh
+tools/restore_original.sh
+```
+
+With Live quit. The script puts the backup back the same way, checks that the SHA-256 of
+the installed binary is the vendor's (`058cf759…ff500`) and prints it. With the original
+already in place it has nothing to do. It refuses when there is no backup, when the
+backup is not the vendor's build, or when the bundle in the folder is neither the
+vendor's nor a modded one. It asks for `y` as the install does, and for the
+password only when what it replaces is not yours to change. The restored bundle is a copy
+of the backup: the same bytes as the vendor's, owned by your user account where the
+installer's was owned by root.
+
+## One build only: 2.0.3
+
+Every address the mod uses was read from the arm64 slice of Aalto 2 **2.0.3** (SHA-256 of
+the whole binary `058cf759642f0285856a04ee587612a746a96cfa796fd70ab3e8d92c022ff500`) and
+holds for no other build.
+
+- The tooling accepts that build alone. It checks the whole binary's SHA-256 before it
+  copies or patches anything, and the install and restore scripts refuse any other.
+- The dylib checks each of its five hook sites for the instruction word it expects and
+  skips a hook whose site holds another word. `/tmp/aalto2mod.log` then has a `skip …`
+  line where an installed hook gives `installed …`.
+- A vendor update replaces the plugin with a build that all of this refuses. The mod
+  does not work on it until the addresses in `mod/src/aalto_build.hpp` are derived again
+  for the new build.
+
+## Known limits
+
+- **Only the arm64 slice is modded.** The x86_64 slice is the vendor's still, so a host
+  running under Rosetta loads the stock plugin.
+- **AM and timbre follow the mod index knob itself**, not what is patched into that
+  knob: an LFO into the mod index jack does not drive them in this version.
+- **AM at exactly a 1:1 ratio, in phase, gives a DC offset.** Carrier times modulator is
+  a one-sided signal then (mean +0.100 at full depth, measured). Nothing removes it.
+- **The 8 ms crossfades are counted in oscillator-core samples** (96,000 per second), so
+  they scale with the host's sample rate: about 8.7 ms at 44.1 kHz, 4 ms at 96 kHz. No
+  click at any rate.
+- **With FM off the plugin's own modulation meter reads zero.** The index row is cut off
+  before the oscillator, and the meter reads that row.
+- **Switching timbre on in a held note makes a brief level swell** at full mod index:
+  about +29 % for 10 ms. No click.
+- **At most 64 oscillators keep their own state.** An instance keeps four busy, so more
+  than 16 instances at once replace the oldest entries.
+- **The toggles are additions to the oscillator panel.** No stock widget is moved.
+  Clicking a caption's text does not toggle: its square is the control, as with the
+  stock toggles.
+- **Verified outside Live only, until the acceptance in Live.** The sound is checked
+  through the offline host of the test suite; the editor hook and the toggles in the
+  VST3 SDK's editor host. The page protection the hooks need was verified in plain
+  processes only. Live's hardened runtime is the open risk: if Live crashes or refuses
+  the plugin, run `tools/restore_original.sh`.
+- **The modded bundle is signed ad hoc**, not by Madrona Labs: no signature of theirs
+  survives a change to the binary.
+- **The place of the VST3 SDK is per machine** (`cmake/vst3sdk.local.cmake`, never
+  committed). Another machine needs the SDK at `third_party/vst3sdk`.
+
+## Troubleshooting
+
+- **Any trouble in Live: run `tools/restore_original.sh`.** Live crashes, Live refuses
+  the plugin, a preset sounds wrong: quit Live, run the script, and the vendor's bundle
+  is back.
+- **Live does not show the toggles or the three parameters.** Look at the last lines of
+  `/tmp/aalto2mod.log`: a `skip …` line names a hook the mod did not install.
+- **`install_mod.sh` says the bundle is neither the vendor's nor a modded one.** The
+  plugin folder holds another build, probably a vendor update. The script leaves it
+  alone; see "One build only".
+- **`restore_original.sh` says there is no backup.** Install Aalto 2 again with the
+  vendor's installer: that puts the original back.
+- **A script says a former run stopped.** It names what was left behind and what to do
+  with it. Nothing is lost: the backup and the bundles under `build/` are untouched.
+- **The editor host is missing.** Run `cmake --build build --target editorhost`.
+- **`run_tests.sh` says "still stale after a clean build".** A source is dated in the
+  future. `touch` it and run again.

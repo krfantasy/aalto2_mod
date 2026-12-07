@@ -1,5 +1,9 @@
-"""The pristine and the patched Aalto 2 bundles under build/, and the Mach-O facts behind them."""
+"""The pristine and the patched Aalto 2 bundles under build/, the Mach-O facts behind
+them, and what a bundle is. Run as a script it rebuilds the bundles and answers the
+questions the install and restore scripts ask (see `main`)."""
 
+import argparse
+import os
 import shutil
 import struct
 import sys
@@ -18,6 +22,8 @@ DYLIB = BUILD / DYLIB_NAME
 EXECUTABLE = Path("Contents/MacOS/Aalto 2")
 PRISTINE_COPY = BUILD / "pristine" / PRISTINE_BUNDLE.name
 MODDED_BUNDLE = BUILD / "modded" / PRISTINE_BUNDLE.name
+# The vendor's bundle as tools/install_mod.sh keeps it on its first run.
+BACKUP = ROOT / "backup" / (PRISTINE_BUNDLE.name + ".orig")
 
 FAT_MAGIC = 0xCAFEBABE
 CPU_TYPES = {0x01000007: "x86_64", 0x0100000C: "arm64"}
@@ -56,15 +62,27 @@ def load_commands(mach_o: bytes) -> Iterator[tuple[int, int]]:
         offset += cmdsize
 
 
+def pristine_source() -> Path:
+    """Where a missing `build/pristine` is copied from: `backup/Aalto 2.vst3.orig` once
+    anything is at that path, before that the installed bundle.
+
+    tools/install_mod.sh makes the backup on its first run. After it the installed bundle
+    is the modded one, which the patcher refuses as a pristine source, so from then on
+    the backup is the vendor's bundle the tooling copies from.
+    """
+    return BACKUP if os.path.lexists(BACKUP) else PRISTINE_BUNDLE
+
+
 def pristine_bundle() -> Path:
-    """`build/pristine/Aalto 2.vst3`: a copy of the installed plugin, made once its build
-    is verified. A no-op when the copy already exists."""
+    """`build/pristine/Aalto 2.vst3`: a copy of the vendor's bundle (`pristine_source()`),
+    made once its build is verified. A no-op when the copy already exists."""
     from tools import patch_bundle  # imported here: patch_bundle imports this module
 
     if not PRISTINE_COPY.exists():
-        patch_bundle.read_build(PRISTINE_BUNDLE)
+        source = pristine_source()
+        patch_bundle.read_build(source)
         PRISTINE_COPY.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(PRISTINE_BUNDLE, PRISTINE_COPY, symlinks=True)
+        shutil.copytree(source, PRISTINE_COPY, symlinks=True)
     return PRISTINE_COPY
 
 
@@ -99,12 +117,42 @@ def _patch(out: Path) -> None:
     patch_bundle.patch_bundle(pristine_bundle(), DYLIB, out)
 
 
-def main() -> None:
-    """Rebuild both bundles: copy the pristine one when missing, patch the modded one again."""
-    pristine_bundle()
-    _patch(MODDED_BUNDLE)
-    print(PRISTINE_COPY)
-    print(MODDED_BUNDLE)
+def main(argv=None) -> None:
+    """What `python3 tools/bundles.py` does:
+
+    - no command: rebuild both bundles and print their paths;
+    - `modded`: bring `build/modded` up to date with the dylib and print its path;
+    - `classify BUNDLE...`: print what each bundle is, one line per bundle, as
+      `patch_bundle.classify` names it: vendor, modded, unknown or missing.
+
+    The install and restore scripts (tools/install_mod.sh, tools/restore_original.sh)
+    work through the last two. When a bundle that is needed is not the vendor's build, or
+    cannot be read, the command ends with one line, not a traceback.
+    """
+    parser = argparse.ArgumentParser(
+        description="The pristine and the modded Aalto 2 bundle under build/.")
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser(
+        "modded", help="bring build/modded up to date with the dylib and print its path")
+    classify = commands.add_parser(
+        "classify", help="print what each BUNDLE is: vendor, modded, unknown or missing")
+    classify.add_argument("bundle", type=Path, nargs="+")
+    args = parser.parse_args(argv)
+
+    from tools import patch_bundle  # imported here: patch_bundle imports this module
+    try:
+        if args.command == "modded":
+            print(modded_bundle())
+        elif args.command == "classify":
+            for bundle in args.bundle:
+                print(patch_bundle.classify(bundle))
+        else:
+            pristine_bundle()
+            _patch(MODDED_BUNDLE)
+            print(PRISTINE_COPY)
+            print(MODDED_BUNDLE)
+    except (patch_bundle.BuildMismatch, OSError) as failure:
+        sys.exit(f"tools/bundles.py: {failure}")
 
 
 if __name__ == "__main__":

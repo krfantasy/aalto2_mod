@@ -1,0 +1,407 @@
+"""Tests for tools/install_mod.sh and tools/restore_original.sh, on temporary folders only.
+
+Each test gets its own "plugin folder" and its own "backup folder", both temporary and
+both passed to the scripts through the environment (AALTO2MOD_INSTALL_DIR,
+AALTO2MOD_BACKUP_DIR). Nothing here starts either script without them, so nothing comes
+near /Library/Audio/Plug-Ins/VST3 or the repository's backup/. The scripts ask before
+they touch the real plugin folder and read the answer from the terminal; every run here
+has no terminal to read (stdin is /dev/null), so a script that asked would stop.
+
+A stand-in for sudo comes first on the PATH. One variant records the call and fails, so
+a run that tried to use sudo on these writable folders would fail in the test instead of
+asking for a password; the other runs the command as it is, for the case that root is
+needed but not to be had. A test can put a stand-in for ditto or mv there too, to make
+one step of a run fail.
+"""
+
+import hashlib
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from tools import bundles, patch_bundle
+from tools.test_patch_bundle import changed_x86_64_byte, flipped_byte_copy
+
+ROOT = Path(__file__).resolve().parent.parent
+BUNDLE = "Aalto 2.vst3"
+EXECUTABLE = Path("Contents/MacOS/Aalto 2")
+MACOS = Path("Contents/MacOS")
+
+# The stand-ins. The ones for sudo record their arguments in sudo.log beside themselves.
+SUDO_FAIL = """#!/bin/sh
+printf '%s\\n' "$*" >> "$(dirname "$0")/sudo.log"
+exit 97
+"""
+SUDO_RUN = """#!/bin/sh
+printf '%s\\n' "$*" >> "$(dirname "$0")/sudo.log"
+[ "$1" = -v ] && exit 0
+exec "$@"
+"""
+# A copy as ditto makes it, except that the executable is missing when the copy goes
+# into the plugin folder.
+DITTO_INCOMPLETE = """#!/bin/sh
+/usr/bin/ditto "$@" || exit $?
+case "$2" in "$AALTO2MOD_INSTALL_DIR"/*) rm -f "$2/Contents/MacOS/Aalto 2" ;; esac
+"""
+# mv as it is, except that it refuses to move the copy into place: the second rename.
+MV_REFUSES_SECOND_RENAME = """#!/bin/sh
+case "$1" in *.aalto2mod-new) echo "the second rename refused" >&2; exit 1 ;; esac
+exec /bin/mv "$@"
+"""
+
+NEITHER = "is neither the vendor's Aalto 2 2.0.3 nor a modded one"
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class ScriptTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self._scratch.cleanup)
+        self.root = Path(self._scratch.name)
+        # A space in each name: the scripts must quote what they are given.
+        self.folder = self.root / "plugin folder"
+        self.backup_dir = self.root / "backup folder"
+        self.target = self.folder / BUNDLE
+        self.backup = self.backup_dir / "Aalto 2.vst3.orig"
+        self.old = self.folder / (BUNDLE + ".aalto2mod-old")
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        for name, text in (("fail", SUDO_FAIL), ("run", SUDO_RUN)):
+            stand_in = self.root / f"sudo-{name}"
+            stand_in.mkdir()
+            (stand_in / "sudo").write_text(text)
+            (stand_in / "sudo").chmod(0o755)
+
+    # ---- Running the scripts and looking at what they left -------------------------------
+
+    def stand_in(self, name: str, text: str) -> None:
+        """Puts a stand-in for the command `name` first on the PATH of the runs to come."""
+        (self.bin / name).write_text(text)
+        (self.bin / name).chmod(0o755)
+
+    def run_script(self, name: str, sudo: str = "fail"):
+        """Runs tools/`name` on this test's folders. `sudo` picks the stand-in for sudo
+        that comes first on the PATH. The result has an `output` of stdout then stderr."""
+        env = {key: value for key, value in os.environ.items() if not key.startswith("AALTO2MOD_")}
+        env["AALTO2MOD_INSTALL_DIR"] = str(self.folder)
+        env["AALTO2MOD_BACKUP_DIR"] = str(self.backup_dir)
+        env["PATH"] = os.pathsep.join([str(self.bin), str(self.root / f"sudo-{sudo}"),
+                                       env.get("PATH", os.defpath)])
+        run = subprocess.run([str(ROOT / "tools" / name)], env=env, stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=600)
+        run.output = run.stdout + run.stderr
+        return run
+
+    def install(self, sudo: str = "fail"):
+        return self.run_script("install_mod.sh", sudo)
+
+    def restore(self, sudo: str = "fail"):
+        return self.run_script("restore_original.sh", sudo)
+
+    def put(self, what: str) -> None:
+        """A copy in the plugin folder: of the pristine bundle ("vendor") or of the
+        modded one ("modded")."""
+        source = {"vendor": bundles.pristine_bundle(), "modded": bundles.modded_bundle()}[what]
+        shutil.copytree(source, self.target, symlinks=True)
+
+    def put_unknown(self) -> None:
+        """A bundle that is neither the vendor's build nor a modded one."""
+        flipped_byte_copy(bundles.pristine_bundle(), self.target)
+
+    def make_read_only(self, path: Path) -> None:
+        """`path` cannot be changed or removed by the user any more, as a root-owned
+        folder cannot: the scripts then need root rights."""
+        self.addCleanup(path.chmod, 0o755)     # registered after the scratch: runs before it
+        path.chmod(0o555)
+
+    def tree(self, folder: Path) -> dict[str, bytes]:
+        """Every file under `folder` with its bytes, by path relative to `folder`."""
+        return {str(path.relative_to(folder)): path.read_bytes()
+                for path in folder.rglob("*") if path.is_file()}
+
+    def names(self, folder: Path) -> list[str]:
+        return sorted(path.name for path in folder.iterdir())
+
+    def sudo_calls(self, sudo: str = "fail") -> list[str]:
+        log = self.root / f"sudo-{sudo}" / "sudo.log"
+        return log.read_text().splitlines() if log.exists() else []
+
+    # ---- Install -------------------------------------------------------------
+
+    def test_install_replaces_the_vendor_bundle_by_the_modded_one(self):
+        self.put("vendor")
+        self.assertEqual(sha256(self.target / EXECUTABLE), bundles.WHOLE_SHA256)
+        run = self.install()
+        self.assertEqual(run.returncode, 0, run.output)
+
+        # The mod's dylib is inside, the one that was built.
+        self.assertEqual((self.target / MACOS / bundles.DYLIB_NAME).read_bytes(),
+                         bundles.DYLIB.read_bytes())
+        # The arm64 slice differs from the vendor's; the x86_64 slice is the vendor's
+        # still, outside the header fields re-signing rewrites.
+        vendor = bundles.slice((bundles.pristine_bundle() / EXECUTABLE).read_bytes(), "x86_64")
+        installed = (self.target / EXECUTABLE).read_bytes()
+        self.assertNotEqual(bundles.slice(installed, "arm64"),
+                            bundles.slice((bundles.pristine_bundle() / EXECUTABLE).read_bytes(),
+                                          "arm64"))
+        self.assertIsNone(changed_x86_64_byte(vendor, bundles.slice(installed, "x86_64")))
+        # What is installed is exactly what build/modded holds.
+        self.assertEqual(installed, (bundles.modded_bundle() / EXECUTABLE).read_bytes())
+
+        # The script prints the SHA-256 of what it installed and how to undo it.
+        self.assertIn(sha256(self.target / EXECUTABLE), run.stdout)
+        self.assertIn("restore_original.sh", run.stdout)
+        # The vendor's bundle is kept, and nothing else is left in the folder.
+        self.assertEqual(sha256(self.backup / EXECUTABLE), bundles.WHOLE_SHA256)
+        self.assertEqual(self.names(self.folder), [BUNDLE])
+        # The folder is the user's own: sudo was never asked for.
+        self.assertEqual(self.sudo_calls(), [])
+
+    def test_a_second_install_over_the_modded_bundle_is_accepted(self):
+        self.put("vendor")
+        self.assertEqual(self.install().returncode, 0)
+        kept = (self.backup.stat().st_ino, (self.backup / EXECUTABLE).stat().st_mtime_ns)
+        # What tells the bundle that is in place from the copy the next run makes.
+        (self.target / "Contents" / "from the first install").write_bytes(b"")
+        run = self.install()
+        self.assertEqual(run.returncode, 0, run.output)
+        self.assertFalse((self.target / "Contents" / "from the first install").exists(),
+                         "the second install left the first bundle in place")
+        self.assertEqual(patch_bundle.classify(self.target), patch_bundle.MODDED)
+        # The backup is verified, not made again.
+        self.assertEqual((self.backup.stat().st_ino, (self.backup / EXECUTABLE).stat().st_mtime_ns),
+                         kept)
+        self.assertEqual(sha256(self.backup / EXECUTABLE), bundles.WHOLE_SHA256)
+        self.assertEqual(self.names(self.folder), [BUNDLE])
+        self.assertEqual(self.sudo_calls(), [])
+
+    def test_install_over_a_bundle_that_is_neither_the_vendors_nor_a_modded_one_is_refused(self):
+        self.put_unknown()
+        before = self.tree(self.folder)
+        run = self.install()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn(NEITHER, run.output)
+        self.assertIn(str(self.target), run.output)
+        self.assertEqual(self.tree(self.folder), before, "the unknown bundle was changed")
+        self.assertFalse(self.backup.exists())
+        self.assertEqual(self.sudo_calls(), [])
+
+    def test_install_over_a_modded_bundle_is_refused_while_there_is_no_backup(self):
+        """Without the vendor's bundle nowhere to restore from, a new install would be one
+        that restore_original.sh could not undo."""
+        self.put("modded")
+        before = self.tree(self.folder)
+        run = self.install()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("no backup", run.output)
+        self.assertIn(str(self.backup), run.output)
+        self.assertEqual(self.tree(self.folder), before)
+        self.assertEqual(self.sudo_calls(), [])
+
+    def test_install_over_a_backup_that_is_not_the_vendors_build_is_refused(self):
+        self.put("vendor")
+        flipped_byte_copy(bundles.pristine_bundle(), self.backup)
+        before, kept = self.tree(self.folder), self.tree(self.backup)
+        run = self.install()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn(str(self.backup), run.output)
+        self.assertIn("never overwrites", run.output)
+        self.assertEqual(self.tree(self.folder), before)
+        self.assertEqual(self.tree(self.backup), kept, "the backup was overwritten")
+        self.assertNotEqual(sha256(self.backup / EXECUTABLE), bundles.WHOLE_SHA256)
+        self.assertEqual(self.sudo_calls(), [])
+
+    def test_install_into_an_empty_folder_makes_no_backup_and_says_so(self):
+        self.folder.mkdir()
+        run = self.install()
+        self.assertEqual(run.returncode, 0, run.output)
+        self.assertEqual((self.target / EXECUTABLE).read_bytes(),
+                         (bundles.modded_bundle() / EXECUTABLE).read_bytes())
+        self.assertFalse(self.backup.exists())
+        self.assertIn("no backup is made", run.output)
+        self.assertEqual(self.names(self.folder), [BUNDLE])
+
+    def test_install_does_not_start_over_what_a_former_run_left_behind(self):
+        self.put("vendor")
+        self.old.mkdir()
+        (self.old / "kept").write_bytes(b"a bundle a former run moved aside")
+        before = self.tree(self.folder)
+        run = self.install()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn(str(self.old), run.output)
+        self.assertEqual(self.tree(self.folder), before)
+        self.assertEqual(self.sudo_calls(), [])
+
+    def test_sudo_is_asked_for_first_when_the_old_bundle_is_not_the_users_to_remove(self):
+        """The vendor's bundle in /Library is root's: the user can move it aside but not
+        remove it. Read-only folders stand in for that. The password is asked for before
+        anything changes, so a sudo that does not succeed leaves everything as it was."""
+        self.put("vendor")
+        self.make_read_only(self.target / MACOS)
+        run = self.install(sudo="fail")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("sudo", run.output)
+        self.assertIn("Nothing was changed", run.output)
+        self.assertEqual(sha256(self.target / EXECUTABLE), bundles.WHOLE_SHA256)
+        self.assertEqual(self.names(self.folder), [BUNDLE])
+        self.assertFalse(self.backup.exists())
+        self.assertEqual(self.sudo_calls("fail"), ["-v"])
+
+    def test_the_mod_is_installed_when_the_old_bundle_cannot_be_removed(self):
+        """After the exchange the previous bundle is only in the way: its removal is the
+        last step, and a failure there is reported with the mod in place."""
+        self.put("vendor")
+        self.make_read_only(self.target / MACOS)
+        run = self.install(sudo="run")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertEqual((self.target / EXECUTABLE).read_bytes(),
+                         (bundles.modded_bundle() / EXECUTABLE).read_bytes())
+        # The previous bundle stays beside it under the temporary name, complete enough
+        # to be told from its binary, and the script says where it is.
+        self.assertEqual(sha256(self.old / EXECUTABLE), bundles.WHOLE_SHA256)
+        self.assertIn(str(self.old), run.output)
+        self.assertEqual(sha256(self.backup / EXECUTABLE), bundles.WHOLE_SHA256)
+        # Root was asked for once, first, and then used for every step of the exchange.
+        self.assertEqual(self.sudo_calls("run")[0], "-v")
+        self.assertEqual(self.sudo_calls("run")[-1], f"rm -rf {self.old}")
+
+    # ---- Restore -------------------------------------------------------------
+
+    def test_restore_puts_the_vendor_bundle_back_and_its_hash_check_passes(self):
+        self.put("vendor")
+        self.assertEqual(self.install().returncode, 0)
+        run = self.restore()
+        self.assertEqual(run.returncode, 0, run.output)
+        self.assertEqual(sha256(self.target / EXECUTABLE), bundles.WHOLE_SHA256)
+        self.assertIn(bundles.WHOLE_SHA256, run.stdout)
+        # The whole bundle is the backup's, the mod's dylib included in what is gone.
+        self.assertEqual(self.tree(self.target), self.tree(self.backup))
+        self.assertFalse((self.target / MACOS / bundles.DYLIB_NAME).exists())
+        self.assertEqual(self.names(self.folder), [BUNDLE])
+        self.assertEqual(self.sudo_calls(), [])
+
+    def test_restore_is_refused_when_the_backup_is_not_the_vendors_build(self):
+        self.put("vendor")
+        self.assertEqual(self.install().returncode, 0)
+        executable = self.backup / EXECUTABLE
+        data = bytearray(executable.read_bytes())
+        data[-1] ^= 0xFF
+        executable.write_bytes(data)
+        before = self.tree(self.folder)
+        run = self.restore()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn(str(self.backup), run.output)
+        self.assertEqual(self.tree(self.folder), before, "the modded bundle was changed")
+        self.assertEqual(self.sudo_calls(), [])
+
+    def test_restore_is_refused_while_there_is_no_backup(self):
+        self.put("modded")
+        before = self.tree(self.folder)
+        run = self.restore()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("no backup", run.output)
+        self.assertIn(str(self.backup), run.output)
+        self.assertEqual(self.tree(self.folder), before)
+
+    def test_restore_is_refused_over_a_bundle_that_is_neither_the_vendors_nor_a_modded_one(self):
+        self.put_unknown()
+        shutil.copytree(bundles.pristine_bundle(), self.backup, symlinks=True)
+        before = self.tree(self.folder)
+        run = self.restore()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn(NEITHER, run.output)
+        self.assertEqual(self.tree(self.folder), before)
+        self.assertEqual(self.sudo_calls(), [])
+
+    def test_restore_has_nothing_to_do_when_the_original_is_in_place(self):
+        self.put("vendor")
+        before = self.tree(self.folder)
+        run = self.restore()
+        self.assertEqual(run.returncode, 0, run.output)
+        self.assertIn("already", run.output)
+        self.assertIn(bundles.WHOLE_SHA256, run.stdout)
+        self.assertEqual(self.tree(self.folder), before)
+        self.assertEqual(self.sudo_calls(), [])
+
+    # ---- A step that fails ---------------------------------------------------
+
+    def test_install_stops_when_its_copy_does_not_pass_the_check(self):
+        """The copy is checked before anything moves. One that fails takes nothing with
+        it: the folder is as it was, and the copy is gone."""
+        self.put("vendor")
+        before = self.tree(self.folder)
+        self.stand_in("ditto", DITTO_INCOMPLETE)
+        run = self.install()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("Nothing in the folder was changed", run.output)
+        self.assertEqual(self.tree(self.folder), before)
+        self.assertEqual(self.names(self.folder), [BUNDLE])
+        # The backup was made just before, from the vendor's bundle itself, and is whole.
+        self.assertEqual(sha256(self.backup / EXECUTABLE), bundles.WHOLE_SHA256)
+
+    def test_restore_stops_when_its_copy_does_not_pass_the_check(self):
+        self.put("vendor")
+        self.assertEqual(self.install().returncode, 0)
+        before = self.tree(self.folder)
+        self.stand_in("ditto", DITTO_INCOMPLETE)
+        run = self.restore()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("Nothing in the folder was changed", run.output)
+        self.assertEqual(self.tree(self.folder), before)
+        self.assertEqual(self.names(self.folder), [BUNDLE])
+
+    def test_the_previous_bundle_is_put_back_when_the_new_one_cannot_be_moved_in_place(self):
+        """The one moment without a bundle in the folder is between the two renames. A
+        run that stops there puts the previous bundle back and says so."""
+        self.put("vendor")
+        self.assertEqual(self.install().returncode, 0)
+        before = self.tree(self.folder)
+        self.stand_in("mv", MV_REFUSES_SECOND_RENAME)
+        run = self.restore()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("could not be moved into place", run.output)
+        self.assertIn("back where it was", run.output)
+        self.assertEqual(self.tree(self.folder), before)
+        self.assertEqual(self.names(self.folder), [BUNDLE])
+
+    # ---- The real plugin folder ----------------------------------------------
+
+    def test_the_real_plugin_folder_is_asked_about(self):
+        """Only the question is run here: the shared library of the two scripts is
+        sourced in a scratch shell with a temporary folder, and asked as if that folder
+        were the real one. Neither script is ever started with the default folder."""
+        ask = '. tools/install_lib.sh && REAL_FOLDER=1 && confirm_real_folder "Replace it?"'
+        env = {key: value for key, value in os.environ.items() if not key.startswith("AALTO2MOD_")}
+        env["AALTO2MOD_INSTALL_DIR"] = str(self.folder)
+        env["AALTO2MOD_BACKUP_DIR"] = str(self.backup_dir)
+
+        def answer(text: str):
+            return subprocess.run(["/bin/sh", "-c", ask], cwd=ROOT, env=env, input=text,
+                                  capture_output=True, text=True, timeout=60)
+
+        loud = answer("y\n")
+        self.assertEqual(loud.returncode, 0, loud.stderr)
+        self.assertIn("THE REAL PLUGIN FOLDER", loud.stdout)
+        self.assertIn(str(self.folder), loud.stdout)
+        self.assertEqual(answer("yes\n").returncode, 0)
+        for no in ("n\n", "\n", ""):
+            refused = answer(no)
+            self.assertEqual(refused.returncode, 1, refused.stderr)
+            self.assertIn("Not confirmed", refused.stderr)
+
+        # Any other folder is not asked about, whatever the terminal would have said.
+        quiet = subprocess.run(
+            ["/bin/sh", "-c", '. tools/install_lib.sh && confirm_real_folder "Replace it?"'],
+            cwd=ROOT, env=env, input="n\n", capture_output=True, text=True, timeout=60)
+        self.assertEqual(quiet.returncode, 0, quiet.stderr)
+        self.assertNotIn("Replace it?", quiet.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
