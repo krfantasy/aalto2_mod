@@ -99,31 +99,35 @@ with neither into the same collection as the labels — three SVG images and the
 
 The probe cannot see what is drawn. These numbers come from a capture of the host
 window at native resolution, read in cells of 80 px from the top-left corner of the
-oscillator section:
+oscillator section. Each band was measured on its own, so that each holds one thing
+only:
 
 | What | Cells |
 |---|---|
 | The bracket line | y 1.931, one pixel thick, from x 0.6 to 2.6 |
-| The text of the title, `COMPLEX OSCILLATOR` | starts at y 2.394; its bounds start at 2.18, the text sits low in them |
-| The capitals of `MODULATOR` and `CARRIER` | y 2.05 to 2.146; `MODULATOR` ends at x 1.025 and `CARRIER` starts at x 2.08 |
+| The capitals of `MODULATOR` and `CARRIER` | y 2.056 to 2.1375; `MODULATOR` ends at x 1.025 and `CARRIER` starts at x 2.08 |
+| The text of the title, `COMPLEX OSCILLATOR` | from y 2.294; its bounds start at 2.18, the text sits low in them |
 | The drawn bottom of the mod index dial | y 1.81; its bounds end at 1.837 |
 
-- The bracket line is a thin image, one of the widgets the probe cannot list. It runs
-  across the panel where the first layout put its captions, which were drawn from
-  1.9375 to 2.0125: right on the line.
-- Below the line the panel is empty down to the text of the title: 0.463 cells, 37 px.
-  That is more room than the bounds of the title suggest.
+- The bracket line is a thin image, one of the widgets the probe cannot list. The first
+  layout put its captions right on it: they were drawn from 1.9375 to 2.0125.
+- Below the line the panel is empty down to the text of the title: 0.363 cells, 29 px.
+  An earlier reading put that text at 2.394 and the band at 0.463 cells; with it a
+  caption was placed below the square and landed on the text. The band is too short for
+  a square in the row of the capitals with a caption below it.
 
 **How the plugin draws what it is given.** Two offsets show on the capture, and every
-vertical number of the layout below is chosen with them:
+vertical number of the layout below is chosen with them. Each was measured as a range;
+the layout takes one value from each:
 
-- A toggle's square is drawn about 0.05 cells below the centre of its click rectangle.
-  The stock `seq/host` has the centre of its bounds at 1.25 and its square drawn at
-  1.30.
-- The body of a caption — its lower-case letters, 0.075 tall — is centred about 0.055
-  cells below the centre of the caption's bounds. Capitals are centred about 0.04 below
-  it: the bounds of `MODULATOR` are centred at 2.06 and its capitals are drawn from
-  2.05 to 2.146.
+- The centre of a toggle's square is drawn 0.04 to 0.056 cells below the centre of its
+  click rectangle; 0.05 is taken. The stock `seq/host` has the centre of its bounds at
+  1.25 and its square drawn at 1.30.
+- The lower-case body of a caption is drawn 0.04 to 0.05 cells below the centre of the
+  caption's bounds; 0.045 is taken. The body is about 0.0625 tall, and its ascenders
+  (`f`, `t`, `b`) reach about 0.02 above it. Capitals are centred about 0.04 below the
+  centre of their bounds: the bounds of `MODULATOR` are centred at 2.06 and its
+  capitals are drawn from 2.056 to 2.1375.
 
 Where the two offsets come from was not read. `ToggleButton::draw` computes the
 square's corner as the centre of the bounds less half the side (0xf1c50–0xf1c68).
@@ -137,47 +141,60 @@ properties of the stock ones, and its caption a `TextLabel` from the plugin's ow
 cells counted from the top-left corner of the oscillator section; the table is in
 double and each edge is rounded to the plugin's float once.
 
-**The square takes the row of the `MODULATOR` and `CARRIER` capitals, and the caption
-goes below it.** The stock toggles carry their captions above their squares. Here the
-bracket line at y 1.931 leaves no room above the squares — the first layout drew its
-captions from 1.9375 to 2.0125, on the line — and the panel prints the title of a
-section below its content, so a caption under a square is in keeping with the panel.
+**The caption is above the square, the stock order, because the room says so.** Below
+the bracket line at y 1.931 the panel is empty only down to the text of the title at
+2.294: 0.363 cells, 29 px. That is too little for a square in the row of the
+`MODULATOR` and `CARRIER` capitals, 2.056 to 2.1375, with a caption below it. So the
+caption goes first, under the line, and the square under the caption.
+
+**The square is 0.10 here, not the stock 0.125.** Between the caption's body and the
+text of the title there is room for one square, and its centre is drawn 0.05 below the
+centre of its rectangle. With the stock side of 0.125 the square would be drawn from
+2.0925 to 2.2175: 0.046 under the caption's body and 0.077 above the title's text. The
+capitals are 0.0815 tall; at 0.10 the square is drawn from 2.105 to 2.205 and has 0.059
+and 0.089 to spare.
 
 | Value | Cells | Pixels at 80 px | What it is, and where it lands as drawn |
 |---|---|---|---|
 | `centerX[0..2]` | 1.20, 1.50, 1.80 | 96, 120, 144 | The x of each square and caption, 0.3 apart. `MODULATOR` ends at x 1.025 and `CARRIER` starts at 2.08. The captions, as drawn, run x 1.135 … 1.26, 1.42 … 1.56 and 1.63 … 1.96: they touch neither one another nor the two capitals |
-| `toggleY` | 2.08 | 166.4 | The centre of the click rectangle. The square is drawn from y 2.0675 to 2.1925: in the row of the capitals, 2.05 to 2.146, and 0.1365 below the bracket line, 11 px |
-| `labelY` | 2.245 | 179.6 | The centre of the caption's bounds. The caption's body is drawn from y 2.2625 to 2.3375: 0.07 below the square, 5.6 px, and 0.0565 above the text of the title, 4.5 px |
-| `toggleSize` | 0.125 | 10 | The side of the square: the stock value |
+| `labelY` | 1.97 | 157.6 | The centre of the caption's bounds. As drawn, the caption's ascenders start at 1.96375, 2.6 px under the bracket line, and its body runs from y 1.98375 to 2.04625 |
+| `toggleY` | 2.105 | 168.4 | The centre of the click rectangle. The square is drawn from y 2.105 to 2.205: 4.7 px under the caption's body and 7.1 px above the text of the title |
+| `toggleSize` | 0.10 | 8 | The side of the square: about the height of the capitals, where the stock squares are 0.125 |
 | `labelTextSize` | 0.125 | 10 | The text size of `MODULATOR` and `CARRIER`, and the height of their bounds |
-| `clickW`, `clickH` | 0.29, 0.23 | 23.2, 18.4 | The click rectangle, y 1.965 to 2.195: below the bracket line and below the bounds of the flanking dials, which end at 1.962, and 0.01 short of each neighbour |
+| `clickW`, `clickH` | 0.29, 0.28 | 23.2, 22.4 | The click rectangle, y 1.965 to 2.245: below the bracket line and below the bounds of the flanking dials, which end at 1.962; it covers the caption's body and the square, and leaves 0.01 between neighbours |
 
-The click rectangle is centred on the square and holds it as it is drawn. The caption
-lies outside it, so a click on the caption does nothing: the square is drawn at the
-centre of whatever rectangle the toggle is given, so the rectangle cannot be stretched
-towards the caption. The rectangle's bottom, 2.195, is 0.015 into the bounds of the
-title, which are empty there — the title's text starts at 2.394. The stock hit
+The positions in the table are with the two offsets taken. Over the whole measured
+range of both the order never changes: the ascenders start 2.2 to 3.0 px under the
+bracket line, 3.5 to 5.6 px stay between the caption's body and the square, and 6.6 to
+7.9 px between the square and the title's text.
+
+The click rectangle's top, 1.965, is level with the tips of the caption's ascenders,
+which start at 1.96375 with the offset taken and at 1.95875 at the near end of the
+range: within half a pixel either way. Its bottom, 2.245, is 0.065 into the bounds of
+the title, which are empty there — the title's text starts at 2.294. The stock hit
 rectangle, 0.46 by 0.424, does not fit: three side by side are 1.38 cells wide, more
-than the 1.125 between `MODULATOR` and `CARRIER`.
+than the 1.125 between `MODULATOR` and `CARRIER`, and one alone is taller than the
+0.363 cells between the line and the title's text.
 
 **What each toggle is given**, all in cells:
 
 | Toggle | Widget name | Caption | Parameter | Click rectangle, its `bounds` | Square as drawn | Caption asked for at |
 |---|---|---|---|---|---|---|
-| FM | `osc-fm` | `fm` | `osc/fm` | [1.055 1.965 0.29 0.23] | centre (1.20, 2.13), 0.125 | (1.20, 2.185) |
-| AM | `osc-am` | `am` | `osc/am` | [1.355 1.965 0.29 0.23] | centre (1.50, 2.13), 0.125 | (1.50, 2.185) |
-| Timbre | `osc-timbre-mod` | `timbre` | `osc/timbre_mod` | [1.655 1.965 0.29 0.23] | centre (1.80, 2.13), 0.125 | (1.80, 2.185) |
+| FM | `osc-fm` | `fm` | `osc/fm` | [1.055 1.965 0.29 0.28] | centre (1.20, 2.155), 0.10 | (1.20, 1.91) |
+| AM | `osc-am` | `am` | `osc/am` | [1.355 1.965 0.29 0.28] | centre (1.50, 2.155), 0.10 | (1.50, 1.91) |
+| Timbre | `osc-timbre-mod` | `timbre` | `osc/timbre_mod` | [1.655 1.965 0.29 0.28] | centre (1.80, 2.155), 0.10 | (1.80, 1.91) |
 
-- The square's centre is 0.05 below the centre of its rectangle, hence 2.13.
-- The caption is asked for at y 2.185: `addControlLabel` adds 0.06 to the point it is
+- The square's centre is 0.05 below the centre of its rectangle, hence 2.155; with a
+  side of 0.10 it is drawn from 2.105 to 2.205.
+- The caption is asked for at y 1.91: `addControlLabel` adds 0.06 to the point it is
   given (the float at `view + 0xeb4`) before it centres a label's bounds there, so the
-  centre of the bounds lands at 2.245. A label's bounds are 0.5 by 0.125 whatever its
+  centre of the bounds lands at 1.97. A label's bounds are 0.5 by 0.125 whatever its
   text.
 - The toggle's `color` and `indicator` are the two colours of the carrier's dials,
   `osc_carrier_color` and `osc_carrier_indicator_color`.
 - Everything is moved by the section's origin before it is handed to the plugin; the
   oscillator section is at (0, 4.5), so the first rectangle reaches the plugin as
-  [1.055 6.465 0.29 0.23].
+  [1.055 6.465 0.29 0.28].
 
 ## The toggle lines in the log
 
@@ -185,9 +202,9 @@ One line per toggle, with the bounds it was given in the grid's cells and its
 parameter:
 
 ```
-toggle osc-fm bounds=[1.055 6.465 0.29 0.23] param=osc/fm
-toggle osc-am bounds=[1.355 6.465 0.29 0.23] param=osc/am
-toggle osc-timbre-mod bounds=[1.655 6.465 0.29 0.23] param=osc/timbre_mod
+toggle osc-fm bounds=[1.055 6.465 0.29 0.28] param=osc/fm
+toggle osc-am bounds=[1.355 6.465 0.29 0.28] param=osc/am
+toggle osc-timbre-mod bounds=[1.655 6.465 0.29 0.28] param=osc/timbre_mod
 ```
 
 They are written without `AALTO2MOD_UI_PROBE`, like the `section` and `view` lines. A

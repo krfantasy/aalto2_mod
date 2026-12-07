@@ -34,28 +34,31 @@ struct Rect {
 // asked for at y - kControlLabelOffsetY.
 constexpr double kControlLabelOffsetY = 0.06;
 
-// One square in the row of the MODULATOR and CARRIER capitals, with its caption below
-// it, for each of the three toggles. Additions only: no stock widget moves.
+// One caption above one square for each of the three toggles, the stock order: under
+// the panel's bracket line and above the text of its title. Additions only: no stock
+// widget moves.
 //
-// The caption is below the square, the other way round from the stock toggles, whose
-// captions sit above theirs. The panel has a bracket line at y 1.931, a thin image one
-// pixel thick from x 0.6 to 2.6, which leaves no room above the squares; and the panel
-// prints the title of a section below its content, so a caption under a square goes
-// with the panel.
+// The order is the stock one because the room says so. Below the bracket line, at
+// y 1.931, the panel is empty only down to the text of the title, at 2.294: 0.363
+// cells, too little for a square in the row of the MODULATOR and CARRIER capitals with
+// a caption below it. So the caption goes first, under the line, and the square under
+// the caption.
 //
 // - centerX: the x of a toggle's square and of its caption, from left to right.
-// - toggleY: the y of the centre of the click rectangle. The square is drawn inside it.
 // - labelY: the y of the centre of the caption's bounds.
-// - toggleSize: the side of the square, the toggle's `size` property.
+// - toggleY: the y of the centre of the click rectangle. The square is drawn inside it.
+// - toggleSize: the side of the square, the toggle's `size` property. 0.10, about the
+//   height of the capitals, where the stock squares are 0.125: between the caption's
+//   body and the text of the title a stock square would leave 0.046 above it and 0.077
+//   below, this one 0.059 and 0.089.
 // - labelTextSize: the text size of the caption, which is also the height of its bounds.
 // - clickW, clickH: the size of the click rectangle, the toggle's `bounds`, centred on
-//   (centerX, toggleY). It holds the square; the caption lies outside it, so a click on
-//   the caption does nothing.
+//   (centerX, toggleY). It covers the caption and the square.
 //
 // What the plugin draws is a little below what it is given: a square about 0.05 cells
-// below the centre of its click rectangle, and the body of a caption about 0.055 below
-// the centre of its bounds (docs/ui-geometry.md). The table is chosen with that in
-// mind.
+// below the centre of its click rectangle, and the body of a caption about 0.045 below
+// the centre of its bounds, its ascenders about 0.02 above the body
+// (docs/ui-geometry.md). The table is chosen with that in mind.
 struct OscToggleLayout {
   double centerX[kOscToggleCount];
   double labelY;
@@ -79,8 +82,9 @@ inline float cellValue(double value) {
 // grid's cells.
 //
 // The rectangle is of the table's size and centred on (centerX[i], toggleY). With
-// kOscToggleLayout it runs from y 1.965 to 2.195 and holds the square as it is drawn,
-// from 2.0675 to 2.1925.
+// kOscToggleLayout it runs from y 1.965 to 2.245 and covers the caption and the square
+// as they are drawn: the caption's body from 1.98375 to 2.04625, the square from 2.105
+// to 2.205.
 inline Rect toggleRect(const OscToggleLayout& layout, int i, double originX = 0.,
                        double originY = 0.) {
   return {cellValue(originX + layout.centerX[i] - layout.clickW / 2.),

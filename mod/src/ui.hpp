@@ -7,7 +7,7 @@
 // there. The probe logs two lines — the section rectangle and the view's floats — and,
 // only when AALTO2MOD_UI_PROBE is set at load time, one line per widget of the two
 // collections the panel's labels and controls live in. Then addOscToggles adds the
-// three toggles of the mod parameters, FM, AM and timbre, with a caption below each.
+// three toggles of the mod parameters, FM, AM and timbre, with a caption above each.
 //
 // GUI thread: everything here may allocate and log. The plugin is reached only through
 // the ml::Api table a function is handed — read by the probe, called by addOscToggles
@@ -196,7 +196,7 @@ void makeToggleValues(const ml::Api& api,
 // to right. Each toggle goes through api.addUniqueToggle to the collection at
 // *(view + 8) + 0x210, with the properties makeToggleValues builds, so that the plugin
 // binds it to its parameter like a stock one. Each label goes through
-// api.addControlLabel below its square; the plugin files it in the collection at
+// api.addControlLabel above its square; the plugin files it in the collection at
 // + 0x218 itself. `lev` points to the section's rectangle: everything is placed from
 // its top-left corner. One line goes to `log` per toggle added.
 void addOscToggles(const ml::Api& api, void* view, const void* lev, const LogSink& log);

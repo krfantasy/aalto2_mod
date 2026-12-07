@@ -130,15 +130,18 @@ void dumpCollection(const ml::Api& api, const void* owner, uint32_t offset,
 const OscToggleLayout kOscToggleLayout{
     {1.2, 1.5, 1.8},  // centerX: three centres 0.3 apart, between MODULATOR, whose
                       // text ends at x 1.025, and CARRIER, whose text starts at x 2.08
-    2.245,            // labelY: the caption's bounds centre. The caption's body is
-                      // drawn from 2.2625 to 2.3375: below the square and above the
-                      // text of the title, which starts at 2.394
-    2.08,             // toggleY: the click rectangle's centre. The square is drawn from
-                      // 2.0675 to 2.1925, in the row of the MODULATOR capitals, 2.05
-                      // to 2.146, and below the bracket line at 1.931
-    0.125,            // toggleSize: the side of every stock square
+    1.97,             // labelY: the caption's bounds centre. As drawn, the caption's
+                      // ascenders start at about 1.964, below the bracket line at
+                      // 1.931, and its body ends at about 2.046, above the square
+    2.105,            // toggleY: the click rectangle's centre. The square is drawn from
+                      // 2.105 to 2.205: below the caption and above the text of the
+                      // title, which starts at 2.294
+    0.1,              // toggleSize: the side of the square, about the height of the
+                      // capitals, 0.0815. A stock square of 0.125 would leave 0.046
+                      // between itself and the caption's body and 0.077 to the title's
+                      // text; this one leaves 0.059 and 0.089
     0.125,            // labelTextSize: the text size of MODULATOR and CARRIER
-    0.29, 0.23,       // clickW, clickH: the rectangle spans y 1.965 to 2.195, below
+    0.29, 0.28,       // clickW, clickH: the rectangle spans y 1.965 to 2.245, below
                       // the bracket line and below the bounds of the flanking dials,
                       // which end at 1.962; it leaves 0.01 between neighbours 0.3 apart
 };
@@ -269,7 +272,7 @@ void makeToggleValues(const ml::Api& api,
 
 namespace {
 
-// One toggle: the name of its widget, the text of the caption below it and the
+// One toggle: the name of its widget, the text of the caption above it and the
 // parameter it is bound to. A stock toggle is named by one segment naming the control,
 // as "input-unison" is (makeInputWidgets, 0x5be5c); these follow that.
 struct OscToggleSpec {
