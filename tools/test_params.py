@@ -70,15 +70,15 @@ class ParamsTests(unittest.TestCase):
         self.assertAlmostEqual(by_title["osc/am"]["normalized"], 1.0, places=6)
 
     def test_default_render_is_bit_identical_to_pristine(self):
-        # The log proves that all three hooks were live during the modded render.
-        # Without it a skipped hook ("skip voice", "skip after-core": a word
-        # mismatch or a protection failure) would fail nothing, because an
+        # The log proves that all four hooks were live during the modded render.
+        # Without it a skipped hook ("skip voice", "skip after-core", "skip timbre": a
+        # word mismatch or a protection failure) would fail nothing, because an
         # unpatched plugin renders bit-identical too.
         log = self.tmp("aalto2mod.log")
         a = render(pristine(), self.tmp("pristine.wav"))
         b = render(modded(), self.tmp("modded.wav"), env={"AALTO2MOD_LOG": str(log)})
         installed = log.read_text().splitlines()
-        for hook in ("params", "voice", "after-core"):
+        for hook in ("params", "voice", "after-core", "timbre"):
             self.assertIn(f"installed {hook}", installed)
         result = compare(a, b)
         self.assertEqual(result["max_abs_diff"], 0)

@@ -1,6 +1,6 @@
 #pragma once
 
-// Per-oscillator state and the knob values the FM / AM / timbre routes will use.
+// Per-oscillator state and the knob values the FM / AM / timbre routes use.
 //
 // onVoiceOscillator runs on the audio thread, once per oscillator invocation and
 // 64-sample block, just before the plugin calls the oscillator (the voice hook,
@@ -30,6 +30,7 @@ struct OscState {
   const void* osc;                 // the owner; nullptr while the slot is free
   float fm, am, timbreMod, index;  // the owner's knob values, refreshed every block
   Smoother amSmoother;             // the AM crossfade factor, carried from core call to core call
+  Smoother tmSmoother;             // the timbre route's crossfade factor, likewise
 };
 static_assert(std::is_trivially_constructible_v<OscState>);
 static_assert(std::is_trivially_copyable_v<OscState>);
@@ -106,13 +107,24 @@ void onVoiceOscillator(const void* osc, const void* synth, float* rows);
 void afterCore(float* carrier, const float* in7, const float* mod, const void* frameSp,
                const void* osc);
 
-// ---- How the later hooks use this (the convention for the next tasks) -------------
-//
-// The later hooks do not use assembly fast paths. Each later stub saves the
-// registers that are live at its site and calls C++, which looks the oscillator up
-// with stateFor and reads or writes its entry. The stub passes the oscillator
-// itself: x22 at the after-core site (afterCore takes it as its last argument), x21
-// at the core-timbre site.
+// The core-timbre hook body. Called inside AaltoOscillator::processCore, after the
+// loop that made this half-block's modulator and before the code that consumes the
+// timbre: `timbreArg` is the buffer of 64 timbre samples the core is about to read
+// (its second argument, the timbre knob's position, 0…1), `mod` the 64 modulator
+// samples the loop has just written, and `osc` the oscillator the core runs for: the
+// owner of the entry, the same pointer onVoiceOscillator refreshed. With the owner's
+// timbre toggle on, the route adds the modulator to the fold amount in place, around
+// the knob's position and as deep as depthFromIndex(index) says; with the toggle off,
+// the default, and the sweep back at zero, nothing is written. Called from
+// aalto2mod_stub_core_timbre, on the audio thread.
+void timbreMod(float* timbreArg, const float* mod, const void* osc);
+
+// ---- How the hook stubs use this --------------------------------------------------------------
+
+// No stub uses an assembly fast path. Each one saves the registers that are live at
+// its site and calls C++, which looks the oscillator up with stateFor and reads or
+// writes its entry. A stub that needs the oscillator passes it itself: x19 + 0x160 at
+// the voice site, x22 at the after-core site, x21 at the core-timbre site.
 // The FM gate has no site of its own: it rides on the voice hook (applyFmGate).
 
 }  // namespace aalto2mod

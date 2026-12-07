@@ -44,6 +44,7 @@ void resetValues(OscState& slot) {
   slot.timbreMod = 0.f;
   slot.index = 0.f;
   slot.amSmoother.y = 0.f;
+  slot.tmSmoother.y = 0.f;
 }
 
 }  // namespace

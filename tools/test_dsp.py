@@ -1,4 +1,5 @@
-"""Integration tests for the DSP routes of the mod: the FM gate and the AM route.
+"""Integration tests for the DSP routes of the mod: the FM gate, the AM route and the
+timbre route.
 
 With osc/fm off, the voice hook zeroes row 3 of the oscillator's input rows just
 before the plugin calls the oscillator. The mod index knob reaches the oscillator only
@@ -12,6 +13,13 @@ with r ramped over about 8 ms and the mod index knob as the depth (index 0 is dr
 the full knob is a pure ring modulation). With osc/am off, the default, the hook
 writes nothing, and with the knob at zero it has nothing to modulate: both renders
 are bit-identical to the pristine plugin.
+
+With osc/timbre_mod on, the core-timbre hook adds the modulator to the carrier's fold
+amount, `clamp(timbre + 0.5 * r * mod, 0, 1)`, around the position of the timbre knob
+and with the mod index knob as the depth (at the full knob the fold amount swings half
+the knob's range to either side), r ramped like the AM crossfade. With osc/timbre_mod
+off, the default, the hook writes nothing, and with the mod index knob at zero it has
+nothing to modulate: both renders are bit-identical to the pristine plugin.
 
 Knob positions are always set with --norm: in this plugin plain == normalized for
 every host parameter (0..1), so `--norm osc/index=1` is the full knob.
@@ -63,10 +71,11 @@ class RenderTestCase(unittest.TestCase):
     def render_modded(self, name: str, *flags: str, hooks=("voice",)) -> Path:
         """A render of the modded bundle with the mod's log on.
 
-        The log proves the hooks were live: the gate is the voice hook's work and the
-        AM route is the after-core hook's, and a hook that did not install ("skip
-        voice", "skip after-core": a word mismatch or a protection failure) renders
-        bit-identical too, so the sound alone could not tell.
+        The log proves the hooks were live: the gate is the voice hook's work, the
+        AM route is the after-core hook's and the timbre route the core-timbre hook's,
+        and a hook that did not install ("skip voice", "skip after-core", "skip
+        timbre": a word mismatch or a protection failure) renders bit-identical too,
+        so the sound alone could not tell.
         """
         log = self.tmp(f"{Path(name).stem}.log")
         wav = h.render(h.modded(), self.tmp(name), "--seconds", SECONDS, *flags,
@@ -145,6 +154,50 @@ class AmRouteTests(RenderTestCase):
         self.assertGreater(stats_b["rms"], CARRIER_AUDIBLE)
         # Finite output at the knob's extreme.
         self.assertEqual(stats_b["nonfinite"], 0)
+
+
+class TimbreRouteTests(RenderTestCase):
+    # The third harmonic of the 220 Hz carrier, where the harmonic test measures.
+    THIRD_HARMONIC_HZ = 660
+    # How much of the carrier's peak the sweep has to move the waveform for the
+    # comparison to prove anything.
+    SWEEP_AUDIBLE = 0.05
+
+    def render_timbre(self, name: str, *flags: str) -> Path:
+        """A modded render of A3 with the voice and the core-timbre hook proven live."""
+        return self.render_modded(name, "--note", NOTE_A3, *flags,
+                                  hooks=("voice", "timbre"))
+
+    def test_timbre_mod_on_with_index_zero_is_bit_identical_to_pristine(self):
+        # Timbre on, with the mod index knob at its default of zero: the route has no
+        # depth, so it leaves every timbre sample as the plugin drew it and the render
+        # equals the pristine default one. That the toggle does something once there
+        # is a depth is the next test's to show.
+        pristine = h.render(h.pristine(), self.tmp("pristine.wav"), "--seconds", SECONDS,
+                            "--note", NOTE_A3)
+        modded = self.render_timbre("modded.wav", "--norm", "osc/timbre_mod=1")
+        result = h.compare(pristine, modded)
+        self.assertEqual(result["max_abs_diff"], 0)
+        self.assertEqual(result["num_diff"], 0)
+
+    def test_timbre_mod_adds_harmonics_when_sweeping(self):
+        # FM off on both, so the index knob feeds the timbre route alone, and the
+        # timbre knob at zero, its default, where the carrier has no harmonics to
+        # speak of. a: the carrier as the plugin makes it (timbre_mod off); b: with
+        # the modulator sweeping the fold amount at the full knob (timbre_mod on).
+        knobs = ("--norm", "osc/fm=0", "--norm", "osc/timbre=0", "--norm", "osc/index=1")
+        a = self.render_timbre("modded-tm-off.wav", *knobs)
+        b = self.render_timbre("modded-tm-on.wav", *knobs, "--norm", "osc/timbre_mod=1")
+
+        # The sweep folds the carrier, so its third harmonic appears ...
+        amplitude_a = h.tone(a, self.THIRD_HARMONIC_HZ)["amplitude"]
+        amplitude_b = h.tone(b, self.THIRD_HARMONIC_HZ)["amplitude"]
+        self.assertGreater(amplitude_b, 2 * amplitude_a)
+        # ... the two renders really differ, by more than noise ...
+        diff = h.compare(a, b)
+        self.assertGreater(diff["max_abs_diff"], self.SWEEP_AUDIBLE * h.stats(a)["peak"])
+        # ... and the output stays finite.
+        self.assertEqual(h.stats(b)["nonfinite"], 0)
 
 
 if __name__ == "__main__":

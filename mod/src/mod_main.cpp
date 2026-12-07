@@ -10,7 +10,7 @@
 #include <string>
 #include <unistd.h>
 
-// The stubs of the three hooks and the resume addresses they load, C linkage so
+// The stubs of the four hooks and the resume addresses they load, C linkage so
 // the assembly references the plain names. mod_main.cpp fills each global in
 // before its hook is installed: the plugin's load address is random per run and
 // must not be baked into the stubs as movz/movk immediates.
@@ -18,9 +18,11 @@ extern "C" {
 uint64_t g_aalto2mod_params_resume = 0;
 uint64_t g_aalto2mod_voice_resume = 0;
 uint64_t g_aalto2mod_after_core_resume = 0;
+uint64_t g_aalto2mod_core_timbre_resume = 0;
 void aalto2mod_stub_ctor();
 void aalto2mod_stub_voice();
 void aalto2mod_stub_after_core();
+void aalto2mod_stub_core_timbre();
 }
 
 namespace {
@@ -95,5 +97,13 @@ __attribute__((constructor)) void onLoad() {
                                         "after-core"};
     const bool afterCoreInstalled = aalto2mod::installHook(afterCore, g_cave);
     aalto2mod::logLine(afterCoreInstalled ? "installed after-core" : "skip after-core");
+
+    g_aalto2mod_core_timbre_resume = base + aalto2mod::b203::kReturnCoreTimbre;
+    const aalto2mod::HookSpec coreTimbre{base + aalto2mod::b203::kSiteCoreTimbre,
+                                         aalto2mod::b203::kWordCoreTimbre,
+                                         reinterpret_cast<const void*>(&aalto2mod_stub_core_timbre),
+                                         "timbre"};
+    const bool timbreInstalled = aalto2mod::installHook(coreTimbre, g_cave);
+    aalto2mod::logLine(timbreInstalled ? "installed timbre" : "skip timbre");
   }
 }

@@ -112,3 +112,56 @@ _aalto2mod_stub_after_core:
     adrp    x16, _g_aalto2mod_after_core_resume@PAGE
     ldr     x16, [x16, _g_aalto2mod_after_core_resume@PAGEOFF]
     br      x16
+
+// The core-timbre hook stub. installHook replaces the word at kSiteCoreTimbre
+// (0x17674c, `stp w13, w12, [x21]`, right after the first loop of
+// AaltoOscillator::processCore) with a branch to a cave veneer, and the veneer jumps
+// here. The site runs once per processCore call: the loop before it branches back
+// only to its own head, the function's three other loops lie past the site, and no
+// branch after it leads back over it.
+//
+// Register state at this site:
+// - x21 is the oscillator (`this`) and x22 its second argument, in2: the timbre
+//   buffer, 64 samples the oscillator's resampler drew for this call. Both are
+//   callee-saved, so the C call leaves them alone. in2 is never read through x2
+//   again (x2 is plain scratch further down), so the buffer comes from x22.
+// - x9 is the `out` argument: the buffer the loop has just filled with this
+//   half-block's modulator (0x1766d8), the same pointer the after-core stub passes as
+//   the modulator. It is dead at the site: the next stock instruction that touches x9
+//   writes it (0x1769cc).
+// - Live across the site, and so saved below: x1 and x4 (in1 and in4, first read at
+//   0x176750 and 0x17690c), x8 (the loop counter, which the instruction before the
+//   site set to 0 and 0x177384 reads), and w13, w12: the two phase accumulators, which
+//   the displaced store writes back into the oscillator. x0, x2, x3, x5..x7, x10, x11
+//   and x14..x17 are written before they are read after the resume point, and no
+//   vector register is live.
+// - x30 is dead: processCore saved its return address in its prologue, reloads it
+//   before its ret, and calls SquareShaper twice further down, so the bl below may
+//   clobber it. The flags are not live either: the first conditional branch after the
+//   site follows its own cmp.
+//
+// The first argument is the timbre buffer, and the C entry may rewrite it in place:
+// with the timbre toggle on it adds the modulator to every sample (applyTimbreMod in
+// dsp.cpp). The core first reads the buffer at 0x176aa8, past the resume point, and
+// the resampler draws it anew for every call, so the edit reaches the core and only
+// this call.
+    .align 2
+    .globl _aalto2mod_stub_core_timbre
+_aalto2mod_stub_core_timbre:
+    // Three 16-byte pushes, so sp stays 16-byte aligned for the C call.
+    stp     x12, x13, [sp, #-16]!   // the phase accumulators of the displaced store
+    stp     x1, x4,   [sp, #-16]!   // in1 and in4
+    str     x8,       [sp, #-16]!   // the loop counter
+    mov     x0, x22                  // in2: the timbre buffer
+    mov     x1, x9                   // the modulator buffer
+    mov     x2, x21                  // the oscillator
+    bl      _aalto2mod_core_timbre
+    ldr     x8,       [sp], #16
+    ldp     x1, x4,   [sp], #16
+    ldp     x12, x13, [sp], #16
+    // The displaced instruction.
+    stp     w13, w12, [x21]
+    // Resume at kReturnCoreTimbre (0x176750).
+    adrp    x16, _g_aalto2mod_core_timbre_resume@PAGE
+    ldr     x16, [x16, _g_aalto2mod_core_timbre_resume@PAGEOFF]
+    br      x16
