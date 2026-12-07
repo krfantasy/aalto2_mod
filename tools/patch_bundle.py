@@ -29,6 +29,10 @@ class BuildMismatch(Exception):
     """The executable is not the Aalto 2 build the patcher was written for."""
 
 
+class PristineOutput(Exception):
+    """`out` names the vendor's bundle, which the patcher never writes to."""
+
+
 def read_build(bundle: Path) -> bytes:
     """The bytes of the main executable in `bundle`, when it is Aalto 2 2.0.3.
 
@@ -113,13 +117,30 @@ def add_load_dylib(arm64: bytes, name: str) -> bytes:
     return bytes(patched)
 
 
+def refuse_pristine(src: Path, out: Path) -> None:
+    """Raises `PristineOutput` when `out` names the vendor's bundle: when it resolves to
+    the path of `src`, or when a bundle whose binary is the vendor's build lies there.
+
+    `patch_bundle` removes whatever is at `out` before it moves its own bundle there, so
+    this is asked before anything is written. The vendor's bundle is never modified, and
+    the copies of it in this repository (`build/pristine`, `backup`) are told by their
+    binary, not by their path.
+    """
+    if os.path.lexists(out) and (out.resolve() == src.resolve() or classify(out) == VENDOR):
+        raise PristineOutput(f"{out} is the vendor's bundle, which is never overwritten")
+
+
 def patch_bundle(src: Path, dylib: Path, out: Path) -> None:
     """Copy bundle `src` to `out`, patched so that its arm64 slice loads `dylib`, and
     re-sign both.
 
-    The build of `src` is verified first, so nothing is written for an unknown build. The
-    bundle is built beside `out` and moved into place, so `out` is complete or absent.
+    Nothing is written unless `out` is nowhere near the vendor's bundle: it is refused,
+    with `PristineOutput`, when it is the path of `src` or when what lies at it is a
+    bundle whose binary is the vendor's build (see `refuse_pristine`). The build of `src`
+    is verified next, so nothing is written for an unknown build either. The bundle is
+    built beside `out` and moved into place, so `out` is complete or absent.
     """
+    refuse_pristine(src, out)
     data = bytearray(read_build(src))
     if not dylib.is_file():
         raise FileNotFoundError(f"{dylib} does not exist")

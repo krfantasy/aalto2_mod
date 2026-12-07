@@ -151,7 +151,7 @@ def main(argv=None) -> None:
             _patch(MODDED_BUNDLE)
             print(PRISTINE_COPY)
             print(MODDED_BUNDLE)
-    except (patch_bundle.BuildMismatch, OSError) as failure:
+    except (patch_bundle.BuildMismatch, patch_bundle.PristineOutput, OSError) as failure:
         sys.exit(f"tools/bundles.py: {failure}")
 
 

@@ -109,6 +109,38 @@ class PatchBundleTests(unittest.TestCase):
                 patch_bundle.patch_bundle(src, bundles.DYLIB, out)
             self.assertFalse(out.parent.exists(), "output was written for an unknown build")
 
+    def test_refuses_an_out_that_is_the_vendors_bundle(self):
+        """The vendor's bundle is never written to, wherever `out` points at one: at the
+        path the bundle is patched from, or at another path where a bundle with the
+        vendor's binary lies. The patcher removes what is at `out` before it moves its
+        own bundle there, so this has to be refused before anything is written."""
+        with tempfile.TemporaryDirectory() as scratch:
+            scratch = Path(scratch)
+            src = scratch / "from" / bundles.PRISTINE_BUNDLE.name
+            shutil.copytree(bundles.pristine_bundle(), src, symlinks=True)
+            out = scratch / "to" / bundles.PRISTINE_BUNDLE.name
+            shutil.copytree(bundles.pristine_bundle(), out, symlinks=True)
+            names = sorted(path.name for path in scratch.iterdir())
+
+            # Another path, with the vendor's bundle on it.
+            with self.assertRaises(patch_bundle.PristineOutput) as refused:
+                patch_bundle.patch_bundle(src, bundles.DYLIB, out)
+            self.assertIn(str(out), str(refused.exception))
+            # The same path as the bundle that is patched.
+            with self.assertRaises(patch_bundle.PristineOutput):
+                patch_bundle.patch_bundle(src, bundles.DYLIB, src)
+
+            # Both bundles are the vendor's still, and nothing was left beside them.
+            self.assertEqual(patch_bundle.classify(src), patch_bundle.VENDOR)
+            self.assertEqual(patch_bundle.classify(out), patch_bundle.VENDOR)
+            self.assertEqual(sorted(path.name for path in scratch.iterdir()), names)
+            self.assertEqual(sorted(path.name for path in src.parent.iterdir()),
+                             [bundles.PRISTINE_BUNDLE.name])
+            self.assertEqual(sorted(path.name for path in out.parent.iterdir()),
+                             [bundles.PRISTINE_BUNDLE.name])
+            self.assertFalse((src / bundles.EXECUTABLE.parent / bundles.DYLIB_NAME).exists())
+            self.assertFalse((out / bundles.EXECUTABLE.parent / bundles.DYLIB_NAME).exists())
+
     def test_classify_names_the_vendors_build_and_a_modded_one(self):
         """What the install and restore scripts go by: the vendor's build by the SHA-256
         of its whole binary, a modded bundle by the load command its arm64 slice gained."""
