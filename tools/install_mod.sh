@@ -109,6 +109,9 @@ case $backup_action in
         say "Keeping the vendor's bundle as the backup"
         note "$BACKUP"
         mkdir -p "$BACKUP_DIR"
+        # From here until the copy has its place it is this run's alone: the exit trap
+        # removes it when the run stops in between.
+        MAKING_BACKUP=1
         ditto "$TARGET" "$BACKUP_NEW" || die "The vendor's bundle could not be copied to the backup
 (the lines above say why). Nothing in the folder was changed."
         kinds=$(classify "$BACKUP_NEW") || kinds=unknown
@@ -116,6 +119,7 @@ case $backup_action in
 was changed."
         mv "$BACKUP_NEW" "$BACKUP" || die "The backup could not be moved into place (the lines above
 say why). Nothing in the folder was changed."
+        MAKING_BACKUP=0
         note "Checked: the vendor's build 2.0.3."
         ;;
     check)

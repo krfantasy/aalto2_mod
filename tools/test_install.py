@@ -29,6 +29,8 @@ ROOT = Path(__file__).resolve().parent.parent
 BUNDLE = "Aalto 2.vst3"
 EXECUTABLE = Path("Contents/MacOS/Aalto 2")
 MACOS = Path("Contents/MacOS")
+BACKUP = "Aalto 2.vst3.orig"
+BACKUP_NEW = BACKUP + ".aalto2mod-new"     # the temporary name of the backup copy
 
 # The stand-ins. The ones for sudo record their arguments in sudo.log beside themselves.
 SUDO_FAIL = """#!/bin/sh
@@ -46,9 +48,31 @@ DITTO_INCOMPLETE = """#!/bin/sh
 /usr/bin/ditto "$@" || exit $?
 case "$2" in "$AALTO2MOD_INSTALL_DIR"/*) rm -f "$2/Contents/MacOS/Aalto 2" ;; esac
 """
-# mv as it is, except that it refuses to move the copy into place: the second rename.
+# A copy as ditto makes it, except that the executable is missing when the copy goes
+# into the backup folder.
+DITTO_INCOMPLETE_INTO_BACKUP = """#!/bin/sh
+/usr/bin/ditto "$@" || exit $?
+case "$2" in "$AALTO2MOD_BACKUP_DIR"/*) rm -f "$2/Contents/MacOS/Aalto 2" ;; esac
+"""
+# ditto as it is, and after it a leftover backup copy lies in the backup folder: put
+# there while the run is on, so it is not anything the run refused over at its start.
+DITTO_AND_A_LEFTOVER_APPEARS = """#!/bin/sh
+/usr/bin/ditto "$@" || exit $?
+mkdir -p "$AALTO2MOD_BACKUP_DIR/Aalto 2.vst3.orig.aalto2mod-new/Contents"
+"""
+# mv as it is, except that it refuses the second rename of the exchange: the one that
+# moves the copy to the bundle's name. The backup copy's move, to the name ending in
+# .orig, is not that one and goes through.
 MV_REFUSES_SECOND_RENAME = """#!/bin/sh
-case "$1" in *.aalto2mod-new) echo "the second rename refused" >&2; exit 1 ;; esac
+dir=${AALTO2MOD_INSTALL_DIR%/}
+case "$1" in *.aalto2mod-new)
+    case "$2" in "$dir"/"Aalto 2.vst3") echo "the second rename refused" >&2; exit 1 ;; esac ;;
+esac
+exec /bin/mv "$@"
+"""
+# mv as it is, except that it refuses to move the backup copy to the backup's place.
+MV_REFUSES_THE_BACKUP_MOVE = """#!/bin/sh
+case "$1" in *.orig.aalto2mod-new) echo "the backup's move refused" >&2; exit 1 ;; esac
 exec /bin/mv "$@"
 """
 
@@ -68,7 +92,8 @@ class ScriptTests(unittest.TestCase):
         self.folder = self.root / "plugin folder"
         self.backup_dir = self.root / "backup folder"
         self.target = self.folder / BUNDLE
-        self.backup = self.backup_dir / "Aalto 2.vst3.orig"
+        self.backup = self.backup_dir / BACKUP
+        self.backup_new = self.backup_dir / BACKUP_NEW
         self.old = self.folder / (BUNDLE + ".aalto2mod-old")
         self.bin = self.root / "bin"
         self.bin.mkdir()
@@ -114,15 +139,28 @@ class ScriptTests(unittest.TestCase):
         """A bundle that is neither the vendor's build nor a modded one."""
         flipped_byte_copy(bundles.pristine_bundle(), self.target)
 
+    def put_backup_leftover(self) -> Path:
+        """What an install that stopped while it copied the backup leaves behind: an
+        incomplete copy under the temporary name, in the backup folder."""
+        (self.backup_new / "Contents").mkdir(parents=True)
+        (self.backup_new / "Contents" / "part of a copy").write_bytes(b"\0" * 4096)
+        return self.backup_new
+
     def make_read_only(self, path: Path) -> None:
         """`path` cannot be changed or removed by the user any more, as a root-owned
         folder cannot: the scripts then need root rights."""
         self.addCleanup(path.chmod, 0o755)     # registered after the scratch: runs before it
         path.chmod(0o555)
 
-    def tree(self, folder: Path) -> dict[str, bytes]:
-        """Every file under `folder` with its bytes, by path relative to `folder`."""
-        return {str(path.relative_to(folder)): path.read_bytes()
+    def tree(self, folder: Path) -> dict[str, str]:
+        """Every file under `folder` with the SHA-256 of its bytes, by path relative to
+        `folder`.
+
+        A digest, not the bytes: a comparison that fails then says which file differs,
+        in a line. With the bytes it would print the bundles, 19 MB each, and take
+        minutes over it.
+        """
+        return {str(path.relative_to(folder)): sha256(path)
                 for path in folder.rglob("*") if path.is_file()}
 
     def names(self, folder: Path) -> list[str]:
@@ -369,6 +407,106 @@ class ScriptTests(unittest.TestCase):
         self.assertIn("back where it was", run.output)
         self.assertEqual(self.tree(self.folder), before)
         self.assertEqual(self.names(self.folder), [BUNDLE])
+
+    # ---- The temporary backup copy ---------------------------------------------------------
+
+    def test_install_refused_over_a_leftover_backup_copy_leaves_it_in_place(self):
+        """A refusal says that nothing was changed, and the exit must keep that true: the
+        leftover is what the user is told to remove, so it must still be there."""
+        self.put("vendor")
+        leftover = self.put_backup_leftover()
+        before = self.tree(self.backup_dir)
+        run = self.install()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn(str(leftover), run.output)
+        self.assertIn("Nothing was changed", run.output)
+        self.assertEqual(self.tree(self.backup_dir), before,
+                         "the refusal removed the leftover it told the user to remove")
+        self.assertEqual(self.names(self.folder), [BUNDLE])
+
+    def test_restore_refused_over_a_leftover_backup_copy_leaves_it_in_place(self):
+        self.put("modded")
+        shutil.copytree(bundles.pristine_bundle(), self.backup, symlinks=True)
+        leftover = self.put_backup_leftover()
+        before = self.tree(self.backup_dir), self.tree(self.folder)
+        run = self.restore()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn(str(leftover), run.output)
+        self.assertIn("Nothing was changed", run.output)
+        self.assertEqual((self.tree(self.backup_dir), self.tree(self.folder)), before)
+
+    def test_a_restore_with_nothing_to_do_leaves_a_leftover_backup_copy_in_place(self):
+        """The restore script never makes the temporary backup copy. It removes none
+        either, not on the exit that has nothing to do."""
+        self.put("vendor")
+        self.put_backup_leftover()
+        before = self.tree(self.backup_dir)
+        run = self.restore()
+        self.assertEqual(run.returncode, 0, run.output)
+        self.assertIn("already", run.output)
+        self.assertEqual(self.tree(self.backup_dir), before,
+                         "a restore that had nothing to do removed the leftover")
+
+    def test_a_restore_that_does_its_work_leaves_a_leftover_backup_copy_in_place(self):
+        """A leftover that is there when a restore starts makes the restore refuse over
+        it (the test above). For a restore that does its work to meet one, it has to
+        appear after that check: a stand-in for ditto puts it there while the copy for
+        the exchange is made. The restore does its work, and leaves it where it is."""
+        self.put("vendor")
+        self.assertEqual(self.install().returncode, 0)
+        self.assertFalse(self.backup_new.exists())
+        self.stand_in("ditto", DITTO_AND_A_LEFTOVER_APPEARS)
+        run = self.restore()
+        self.assertEqual(run.returncode, 0, run.output)
+        self.assertEqual(sha256(self.target / EXECUTABLE), bundles.WHOLE_SHA256)
+        self.assertEqual(self.names(self.folder), [BUNDLE])
+        self.assertTrue(self.backup_new.is_dir(),
+                        "the restore removed what it did not put in the backup folder")
+
+    def test_an_install_that_makes_the_backup_leaves_no_temporary_copy_behind(self):
+        self.put("vendor")
+        run = self.install()
+        self.assertEqual(run.returncode, 0, run.output)
+        self.assertEqual(self.names(self.backup_dir), [BACKUP])
+        self.assertEqual(sha256(self.backup / EXECUTABLE), bundles.WHOLE_SHA256)
+
+    def test_an_install_whose_backup_copy_fails_its_check_removes_the_temporary_copy(self):
+        """The copy this run made is this run's to remove: it is incomplete, and nothing
+        else is lost with it."""
+        self.put("vendor")
+        before = self.tree(self.folder)
+        self.stand_in("ditto", DITTO_INCOMPLETE_INTO_BACKUP)
+        run = self.install()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("did not pass its check", run.output)
+        self.assertEqual(self.names(self.backup_dir), [], "the incomplete copy was left")
+        self.assertEqual(self.tree(self.folder), before)
+        self.assertEqual(self.names(self.folder), [BUNDLE])
+
+    def test_an_install_whose_backup_cannot_be_moved_into_place_removes_the_temporary_copy(self):
+        """Complete and checked, but not at the backup's place: it is still only this
+        run's copy, and the vendor's bundle is still in the plugin folder."""
+        self.put("vendor")
+        before = self.tree(self.folder)
+        self.stand_in("mv", MV_REFUSES_THE_BACKUP_MOVE)
+        run = self.install()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("could not be moved into place", run.output)
+        self.assertEqual(self.names(self.backup_dir), [], "the copy was left under the temporary name")
+        self.assertEqual(self.tree(self.folder), before)
+
+    def test_an_install_that_fails_after_the_backup_was_made_keeps_the_backup(self):
+        """The copy has its place when the exchange begins. A failure there leaves it
+        there, whole, and no temporary copy beside it."""
+        self.put("vendor")
+        before = self.tree(self.folder)
+        self.stand_in("mv", MV_REFUSES_SECOND_RENAME)
+        run = self.install()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("back where it was", run.output)
+        self.assertEqual(self.names(self.backup_dir), [BACKUP])
+        self.assertEqual(sha256(self.backup / EXECUTABLE), bundles.WHOLE_SHA256)
+        self.assertEqual(self.tree(self.folder), before)
 
     # ---- The real plugin folder ----------------------------------------------
 

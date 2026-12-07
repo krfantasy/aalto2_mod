@@ -7,11 +7,13 @@
 # last. A run that stops before the first rename leaves the folder as it found it; one
 # that stops between the two renames puts the previous bundle back.
 #
-# Nothing here removes a path it has not looked at. Only the two temporary names are ever
-# removed, and the previous bundle only once this run has moved it to one of them. What a
-# bundle is (the vendor's build, a modded one, anything else) is decided by
-# tools/bundles.py from the bytes of its main executable, and both scripts refuse a
-# bundle they cannot name.
+# Nothing here removes a path it has not looked at. Only temporary names are removed, and
+# only this run's own: the copy in the plugin folder once this run has made it, the
+# previous bundle once this run has moved it to one of the two names there, and the
+# temporary backup copy only while this run is making it. What a former run left under
+# such a name is refused over and stays where it is. What a bundle is (the vendor's
+# build, a modded one, anything else) is decided by tools/bundles.py from the bytes of
+# its main executable, and both scripts refuse a bundle they cannot name.
 #
 # Sourcing this, with `set -eu` in force, also:
 # - refuses to run as root: the scripts ask for the password themselves where they need
@@ -171,6 +173,13 @@ STAGED=0            # nothing copied yet
 # 3: the exchange is done: the new bundle is in place, the previous one aside
 # 4: finished
 
+# 1 while this run is making the backup. The install script sets it just before it
+# copies the vendor's bundle to the temporary name (BACKUP_NEW) and clears it once the
+# copy has its place. The exit trap removes that copy only while this is 1: a run
+# refused over a leftover of a former run is refused before this is ever set, and the
+# restore script never sets it.
+MAKING_BACKUP=0
+
 # After the first rename, puts the previous bundle back and removes the copy: what a run
 # does that cannot go on. Nothing to do once it is done, or when there was no previous
 # bundle. Fails, and says where the previous bundle is, when it cannot be moved back.
@@ -193,8 +202,10 @@ Remove it, then run this again.
 }
 
 # The exit trap. What a run that stops leaves is undone as far as that is safe: a copy
-# that was not put in place is removed, and after the first rename the previous bundle
-# is put back. Once the new bundle is in place nothing is touched any more.
+# that was not put in place is removed, after the first rename the previous bundle is
+# put back, and the backup copy this run was making goes. Only what this run made: once
+# the new bundle is in place nothing is touched any more, and nothing under a temporary
+# name that was there before this run is.
 cleanup() {
     status=$?
     trap - EXIT HUP INT TERM
@@ -202,7 +213,9 @@ cleanup() {
     if [ "$STAGED" = 1 ] || [ "$STAGED" = 2 ]; then
         put_previous_back
     fi
-    [ ! -e "$BACKUP_NEW" ] || rm -rf "$BACKUP_NEW"
+    if [ "$MAKING_BACKUP" = 1 ] && { [ -e "$BACKUP_NEW" ] || [ -L "$BACKUP_NEW" ]; }; then
+        rm -rf "$BACKUP_NEW"
+    fi
     exit $status
 }
 
