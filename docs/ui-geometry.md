@@ -175,7 +175,7 @@ and 0.089 to spare.
 
 | Value | Cells | Pixels at 80 px | What it is, and where it lands as drawn |
 |---|---|---|---|
-| `centerX[0..2]` | 1.20, 1.50, 1.80 | 96, 120, 144 | The x of each square and caption, 0.3 apart. `MODULATOR` ends at x 1.025 and `CARRIER` starts at 2.08. The captions, as drawn, run x 1.135 … 1.26, 1.42 … 1.56 and 1.63 … 1.96: they touch neither one another nor the two capitals |
+| `centerX[0..2]` | 1.20, 1.50, 1.80 | 96, 120, 144 | The x of each square and caption, 0.3 apart. `MODULATOR` ends at x 1.025 and `CARRIER` starts at 2.08. A capture of the editor measured the captions 0.125 (`fm`), 0.14 (`am`) and 0.33 (`timbre`) wide; at these centres, left to right `am`, `timbre` and `fm`, that is x 1.13 … 1.27, 1.335 … 1.665 and 1.7375 … 1.8625: they touch neither one another nor the two capitals |
 | `labelY` | 1.97 | 157.6 | The centre of the caption's bounds. As drawn, the caption's ascenders start at 1.96375, 2.6 px under the bracket line, and its body runs from y 1.98375 to 2.04625 |
 | `toggleY` | 2.105 | 168.4 | The centre of the click rectangle. The square is drawn from y 2.105 to 2.205: 4.7 px under the caption's body and 7.1 px above the text of the title |
 | `toggleSize` | 0.10 | 8 | The side of the square: about the height of the capitals, where the stock squares are 0.125 |
@@ -201,9 +201,9 @@ than the 0.363 cells between the line and the title's text.
 
 | Toggle | Widget name | Caption | Parameter | Click rectangle, its `bounds` | Square as drawn | Caption asked for at |
 |---|---|---|---|---|---|---|
-| FM | `osc-fm` | `fm` | `osc/fm` | [1.055 1.965 0.29 0.28] | centre (1.20, 2.155), 0.10 | (1.20, 1.91) |
-| AM | `osc-am` | `am` | `osc/am` | [1.355 1.965 0.29 0.28] | centre (1.50, 2.155), 0.10 | (1.50, 1.91) |
-| Timbre | `osc-timbre-mod` | `timbre` | `osc/timbre_mod` | [1.655 1.965 0.29 0.28] | centre (1.80, 2.155), 0.10 | (1.80, 1.91) |
+| AM | `osc-am` | `am` | `osc/am` | [1.055 1.965 0.29 0.28] | centre (1.20, 2.155), 0.10 | (1.20, 1.91) |
+| Timbre | `osc-timbre-mod` | `timbre` | `osc/timbre_mod` | [1.355 1.965 0.29 0.28] | centre (1.50, 2.155), 0.10 | (1.50, 1.91) |
+| FM | `osc-fm` | `fm` | `osc/fm` | [1.655 1.965 0.29 0.28] | centre (1.80, 2.155), 0.10 | (1.80, 1.91) |
 
 - The square's centre is 0.05 below the centre of its rectangle, hence 2.155; with a
   side of 0.10 it is drawn from 2.105 to 2.205.
@@ -223,9 +223,9 @@ One line per toggle, with the bounds it was given in the grid's cells and its
 parameter:
 
 ```
-toggle osc-fm bounds=[1.055 6.465 0.29 0.28] param=osc/fm
-toggle osc-am bounds=[1.355 6.465 0.29 0.28] param=osc/am
-toggle osc-timbre-mod bounds=[1.655 6.465 0.29 0.28] param=osc/timbre_mod
+toggle osc-am bounds=[1.055 6.465 0.29 0.28] param=osc/am
+toggle osc-timbre-mod bounds=[1.355 6.465 0.29 0.28] param=osc/timbre_mod
+toggle osc-fm bounds=[1.655 6.465 0.29 0.28] param=osc/fm
 ```
 
 They are written without `AALTO2MOD_UI_PROBE`, like the `section` and `view` lines. A

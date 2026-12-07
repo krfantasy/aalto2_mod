@@ -25,7 +25,7 @@ timbre routes change nothing.
   change nothing in the oscillator's buffers, whatever the patch is.
 - The three are real parameters: the host lists them under the names above, they are
   saved with the preset and they can be automated.
-- **On the panel**: three small squares with the captions `fm`, `am` and `timbre`, from
+- **On the panel**: three small squares with the captions `am`, `timbre` and `fm`, from
   left to right, in the bottom row of the Complex Oscillator between the MODULATOR and
   CARRIER labels. The square is the control; clicking its caption does not toggle, as
   with the stock toggles. No stock widget is moved.

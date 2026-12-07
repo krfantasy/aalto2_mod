@@ -618,16 +618,16 @@ TEST(makeToggleValues_builds_the_stock_properties_into_the_callers_storage) {
 
 // The three toggles from left to right: the name of each widget, the text of its label
 // and the parameter it is bound to.
-constexpr const char* kWidgetNames[3] = {"osc-fm", "osc-am", "osc-timbre-mod"};
-constexpr const char* kLabelTexts[3] = {"fm", "am", "timbre"};
-constexpr const char* kParamNames[3] = {"osc/fm", "osc/am", "osc/timbre_mod"};
+constexpr const char* kWidgetNames[3] = {"osc-am", "osc-timbre-mod", "osc-fm"};
+constexpr const char* kLabelTexts[3] = {"am", "timbre", "fm"};
+constexpr const char* kParamNames[3] = {"osc/am", "osc/timbre_mod", "osc/fm"};
 
 // The toggle lines for the oscillator section at (0, 4.5), one per toggle, with the
 // bounds each was given and its parameter.
 std::string toggleLines() {
-  return "toggle osc-fm bounds=[1.055 6.465 0.29 0.28] param=osc/fm\n"
-         "toggle osc-am bounds=[1.355 6.465 0.29 0.28] param=osc/am\n"
-         "toggle osc-timbre-mod bounds=[1.655 6.465 0.29 0.28] param=osc/timbre_mod\n";
+  return "toggle osc-am bounds=[1.055 6.465 0.29 0.28] param=osc/am\n"
+         "toggle osc-timbre-mod bounds=[1.355 6.465 0.29 0.28] param=osc/timbre_mod\n"
+         "toggle osc-fm bounds=[1.655 6.465 0.29 0.28] param=osc/fm\n";
 }
 
 TEST(addOscToggles_adds_three_toggles_and_their_labels_to_the_panel) {
@@ -720,8 +720,8 @@ TEST(addOscToggles_places_everything_from_the_top_left_corner_of_the_section) {
   CHECK_EQ(fakeLabelCalls().size(), size_t{3});
   CHECK_NEAR(fakeLabelCalls()[0].x, 3.2f, 1e-6f);
   CHECK_NEAR(fakeLabelCalls()[0].y, 1.f + 1.97f - 0.06f, 1e-6f);
-  CHECK_EQ(lines.lines().front(), std::string("toggle osc-fm bounds=[3.055 2.965 0.29 0.28] "
-                                              "param=osc/fm"));
+  CHECK_EQ(lines.lines().front(), std::string("toggle osc-am bounds=[3.055 2.965 0.29 0.28] "
+                                              "param=osc/am"));
 }
 
 TEST(addOscToggles_adds_nothing_to_a_view_without_widget_collections) {
@@ -858,8 +858,9 @@ TEST(kOscToggleLayout_fits_caption_and_square_between_the_bracket_line_and_the_t
 
   // By the widths the same capture measured — fm 1.135 to 1.26, am 1.42 to 1.56, timbre
   // 1.63 to 1.96 — the captions stay clear of one another, of MODULATOR, which ends at
-  // 1.025, and of CARRIER, which starts at 2.08.
-  const double captionHalf[3] = {0.0625, 0.07, 0.165};
+  // 1.025, and of CARRIER, which starts at 2.08. Half of each caption's width, in the
+  // order of the panel: am, timbre and fm.
+  const double captionHalf[3] = {0.07, 0.165, 0.0625};
   for (int i = 0; i < 3; ++i) {
     const double left = kOscToggleLayout.centerX[i] - captionHalf[i];
     const double right = kOscToggleLayout.centerX[i] + captionHalf[i];

@@ -284,9 +284,9 @@ struct OscToggleSpec {
 // The three toggles from left to right, at kOscToggleLayout.centerX. The parameters
 // are the three the params hook appends to the plugin's descriptions.
 constexpr OscToggleSpec kOscToggles[kOscToggleCount]{
-    {"osc-fm", "fm", "osc/fm"},
     {"osc-am", "am", "osc/am"},
     {"osc-timbre-mod", "timbre", "osc/timbre_mod"},
+    {"osc-fm", "fm", "osc/fm"},
 };
 
 // A toggle's `color` and `indicator`. They are the oscillator section's own two

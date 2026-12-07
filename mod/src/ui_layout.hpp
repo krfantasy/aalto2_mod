@@ -1,6 +1,6 @@
 #pragma once
 
-// Where the FM, AM and timbre toggles go in the oscillator panel: the layout table, the
+// Where the AM, timbre and FM toggles go in the oscillator panel: the layout table, the
 // click rectangle it gives each toggle, and the one offset of the plugin's own label
 // function the table is written against.
 //
@@ -18,7 +18,7 @@
 
 namespace aalto2mod {
 
-// How many toggles there are: FM, AM and timbre, from left to right.
+// How many toggles there are: AM, timbre and FM, from left to right.
 constexpr size_t kOscToggleCount = 3;
 
 // A rectangle in grid cells: its top-left corner, then its width and height. The
