@@ -8,13 +8,14 @@
 #      is how the editor is looked at without Live (README.md, "The editor without Live")
 #   4. runs tools/run_tests.sh: the build again with its freshness guard, the C++ unit
 #      tests and the Python tests
-#   5. makes build/modded from the dylib again when the dylib is newer than it, and
-#      builds the editor host again
+#   5. makes the bundles under build/ from the dylib again, and builds the editor host
+#      again
 #
 # Step 5 is needed because of the suite's freshness guard: when it finds a stale output
 # it cleans the tree and builds it anew, which removes the editor host's program and
 # leaves build/modded made from the dylib that stood before. The Python tests make the
-# bundle current again on their own; build/modded must not depend on their having run.
+# bundle current again on their own; build/modded must not depend on their having run,
+# and it is made again from the dylib as it stands, whatever the dates say.
 #
 # It stops at the first failure and exits with a non-zero status.
 set -e
@@ -36,7 +37,7 @@ cmake --build build
 python3 tools/bundles.py
 build_editor_host
 tools/run_tests.sh
-python3 tools/bundles.py modded
+python3 tools/bundles.py
 build_editor_host
 
 echo
