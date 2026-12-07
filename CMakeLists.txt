@@ -5,6 +5,13 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Everything built here is arm64, whatever the architecture of the shell that runs
+# CMake: the mod patches the arm64 slice of the plugin and its hook stubs are arm64
+# assembly. Without this a shell under Rosetta would build an x86_64 dylib for it. A
+# plain variable on purpose: it shadows anything the cache holds, so it cannot be
+# overridden from the command line.
+set(CMAKE_OSX_ARCHITECTURES arm64)
+
 add_subdirectory(mod)
 
 # The VST3 SDK for the harness: a per-machine location in cmake/vst3sdk.local.cmake

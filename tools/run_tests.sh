@@ -15,11 +15,12 @@ cmake --build build
 OUTPUTS="build/libaalto2mod.dylib build/harness/aalto2_harness build/mod/tests/aalto2mod_tests"
 
 # The sources that are newer than the file $1, one per line. The outputs are built from
-# everything under mod/ and harness/ and from the C files of tools/; Finder's .DS_Store
-# is not a source.
+# everything under mod/ and harness/, from the C files of tools/ and from the top-level
+# CMakeLists.txt; Finder's .DS_Store is not a source.
 newer_sources() {
     /usr/bin/find mod harness -type f ! -name '.DS_Store' -newer "$1"
     /usr/bin/find tools -maxdepth 1 -type f -name '*.c' -newer "$1"
+    /usr/bin/find CMakeLists.txt -newer "$1"
 }
 
 # Fails, naming each, when an output is missing or older than a source.
