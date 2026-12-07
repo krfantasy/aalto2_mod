@@ -1,11 +1,12 @@
 # Shared by tools/install_mod.sh and tools/restore_original.sh. Sourced, never run.
 #
-# Both scripts exchange the Aalto 2 bundle of one folder for another bundle without
-# leaving a moment without a bundle in the folder. The new bundle is copied in beside the
-# old one under a temporary name and checked there, two renames then exchange them, and
-# the old bundle, under the other temporary name from the first rename on, is removed
-# last. A run that stops before the first rename leaves the folder as it found it; one
-# that stops between the two renames puts the previous bundle back.
+# Both scripts exchange the Aalto 2 bundle of one folder for another bundle, and the
+# folder holds a bundle at every moment apart from the instant between the two renames.
+# The new bundle is copied in beside the old one under a temporary name and checked
+# there, two renames then exchange them, and the old bundle, under the other temporary
+# name from the first rename on, is removed last. A run that stops before the first
+# rename leaves the folder as it found it; one that stops between the two renames puts
+# the previous bundle back.
 #
 # Nothing here removes a path it has not looked at. Only temporary names are removed, and
 # only this run's own: the copy in the plugin folder once this run has made it, the
@@ -25,6 +26,7 @@
 
 BUNDLE='Aalto 2.vst3'
 EXECUTABLE='Contents/MacOS/Aalto 2'
+DYLIB='Contents/MacOS/libaalto2mod.dylib'   # the mod, inside the modded bundle
 DEFAULT_DIR='/Library/Audio/Plug-Ins/VST3'
 BACKUP_NAME='Aalto 2.vst3.orig'
 # What the bundle is called while it is copied in (NEW), and what the previous bundle is
@@ -61,9 +63,17 @@ describe() {
 # slice loads libaalto2mod.dylib), unknown, or missing (nothing is at the path).
 classify() { python3 tools/bundles.py classify "$@"; }
 
-sha256() {
-    set -- "$(shasum -a 256 "$1")"
-    printf '%s\n' "${1%% *}"
+# Says the SHA-256 of the binary of the bundle at $1, as a detail under a step. Stops
+# the run when it cannot be computed: a shasum that fails prints nothing, and an empty
+# hash must not pass for the vendor's or for the mod's. The hash is read into a variable
+# first, because a command substitution inside another command's arguments does not make
+# that command fail.
+note_binary_sha256() {
+    binary=$1/$EXECUTABLE
+    hash=$(shasum -a 256 "$binary") || die "The SHA-256 of the binary of
+    $1
+could not be computed (the line above says why)."
+    note "SHA-256 of its binary: ${hash%% *}"
 }
 
 # ---- Folders --------------------------------------------------------------------------------
@@ -302,7 +312,6 @@ Remove it with:  sudo rm -rf "%s"\n' "$OLD" "$OLD" >&2
 
 # ---- Set up, on sourcing --------------------------------------------------------------------
 
-SCRIPT_NAME=$(basename "$0")
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || die "The repository was not found above $0."
 
 [ "$(id -u)" -ne 0 ] || die "Do not start this with sudo. Run it as yourself: it asks for your

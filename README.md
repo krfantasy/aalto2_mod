@@ -104,14 +104,23 @@ What the script does:
   `tools/restore_original.sh` restores from it.
 - It copies the modded bundle into the folder beside the old one and checks the copy.
   Two renames then exchange the two, and the old one is removed last: the folder holds a
-  bundle at every moment.
+  bundle at every moment apart from the instant between the two renames.
 - The vendor's bundle belongs to root, so the script asks for the password once, before
   it changes anything. On a folder that is yours it does not.
+- It checks that the dylib inside `build/modded` is the one that was built, and installs
+  nothing when it is not.
 - It prints the SHA-256 of the binary it installed, and how to undo the install.
 
 To install into another folder: `AALTO2MOD_INSTALL_DIR=/some/folder tools/install_mod.sh`.
 No question is asked for other folders. `AALTO2MOD_BACKUP_DIR` moves the backup folder
 the same way; the tests use both.
+
+**Keep a second copy of the backup, outside the repository.** After the install, `backup/`
+and `build/pristine/` hold the only copies of the vendor's bundle that this repository can
+use: the bundle in the plugin folder is the modded one. Both folders are ignored by git,
+and `git clean -fdx` deletes everything git ignores. So copy `backup/Aalto 2.vst3.orig`
+somewhere else, and do not clean ignored files. Without the backup,
+`tools/restore_original.sh` has nothing to restore from.
 
 ## Restore
 
@@ -185,6 +194,10 @@ holds for no other build.
   is back.
 - **Live does not show the toggles or the three parameters.** Look at the last lines of
   `/tmp/aalto2mod.log`: a `skip …` line names a hook the mod did not install.
+- **A second copy of the modded bundle runs as the stock plugin.** In one host process
+  the dylib of a copy at another path finds the plugin image of the copy loaded first,
+  sees its hook sites already patched, and installs nothing: `/tmp/aalto2mod.log` then
+  says `skip params` for it. Keep to the one installed copy.
 - **`install_mod.sh` says the bundle is neither the vendor's nor a modded one.** The
   plugin folder holds another build, probably a vendor update. The script leaves it
   alone; see "One build only".

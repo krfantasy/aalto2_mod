@@ -101,6 +101,17 @@ say "Making sure that build/modded is up to date with the built dylib"
 MODDED=$(python3 tools/bundles.py modded) || die "The modded bundle under build/modded could not be
 made (the line above says why). tools/build.sh builds it. Nothing was changed."
 note "$MODDED"
+# bundles.py goes by dates: it makes the bundle again when it is older than the dylib.
+# A date can be wrong, so the dylib inside the bundle is compared with the built one
+# byte for byte before anything is exchanged.
+BUILT=$ROOT/build/libaalto2mod.dylib
+cmp -s "$MODDED/$DYLIB" "$BUILT" ||
+    die "The dylib inside
+    $MODDED
+is not the one that was built:
+    $BUILT
+Nothing was changed. tools/build.sh makes the bundle from the dylib; run it and install
+again."
 
 get_root_rights
 
@@ -133,7 +144,7 @@ replace_bundle "$MODDED" modded
 
 say "Done. The modded Aalto 2 is in place:"
 note "$TARGET"
-note "SHA-256 of its binary: $(sha256 "$TARGET/$EXECUTABLE")"
+note_binary_sha256 "$TARGET"
 if [ "$backup_action" != none ]; then
     say "The vendor's bundle is kept at:"
     note "$BACKUP"

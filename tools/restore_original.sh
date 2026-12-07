@@ -30,7 +30,7 @@ case $kind in
         # Its whole binary has the vendor's SHA-256: it is the original.
         say "The original Aalto 2 is already in place. Nothing to do."
         note "$TARGET"
-        note "SHA-256 of its binary: $(sha256 "$TARGET/$EXECUTABLE")"
+        note_binary_sha256 "$TARGET"
         exit 0
         ;;
     modded|missing) ;;
@@ -83,5 +83,5 @@ replace_bundle "$BACKUP" vendor
 
 say "Done. The original Aalto 2 is back:"
 note "$TARGET"
-note "SHA-256 of its binary: $(sha256 "$TARGET/$EXECUTABLE")"
+note_binary_sha256 "$TARGET"
 note "That is the SHA-256 of the vendor's build 2.0.3."

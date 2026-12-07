@@ -10,8 +10,9 @@ has no terminal to read (stdin is /dev/null), so a script that asked would stop.
 A stand-in for sudo comes first on the PATH. One variant records the call and fails, so
 a run that tried to use sudo on these writable folders would fail in the test instead of
 asking for a password; the other runs the command as it is, for the case that root is
-needed but not to be had. A test can put a stand-in for ditto or mv there too, to make
-one step of a run fail.
+needed but not to be had. A test can put a stand-in for ditto, mv, cmp or shasum there
+too, to make one step of a run fail, or to make a leftover of a former run appear in the
+middle of one.
 """
 
 import hashlib
@@ -70,10 +71,29 @@ case "$1" in *.aalto2mod-new)
 esac
 exec /bin/mv "$@"
 """
+# mv as it is, except that it refuses the first rename of the exchange: the one that
+# moves the previous bundle aside.
+MV_REFUSES_FIRST_RENAME = """#!/bin/sh
+dir=${AALTO2MOD_INSTALL_DIR%/}
+case "$2" in "$dir"/"Aalto 2.vst3.aalto2mod-old") echo "the first rename refused" >&2; exit 1 ;; esac
+exec /bin/mv "$@"
+"""
 # mv as it is, except that it refuses to move the backup copy to the backup's place.
 MV_REFUSES_THE_BACKUP_MOVE = """#!/bin/sh
 case "$1" in *.orig.aalto2mod-new) echo "the backup's move refused" >&2; exit 1 ;; esac
 exec /bin/mv "$@"
+"""
+# cmp as it is, except that the dylib inside build/modded is never the built one. Each
+# call is recorded in cmp.log beside the stand-in, arguments on one line.
+CMP_DYLIB_DIFFERS = """#!/bin/sh
+echo "cmp $*" >> "$(dirname "$0")/cmp.log"
+case "$2" in *libaalto2mod.dylib) echo "the dylib inside the bundle differs" >&2; exit 1 ;; esac
+exec /usr/bin/cmp "$@"
+"""
+# shasum as it is, except that it cannot read the file: no hash can be computed.
+SHASUM_FAILS = """#!/bin/sh
+echo "shasum: $2: could not be read" >&2
+exit 1
 """
 
 NEITHER = "is neither the vendor's Aalto 2 2.0.3 nor a modded one"
@@ -393,6 +413,70 @@ class ScriptTests(unittest.TestCase):
         self.assertIn("Nothing in the folder was changed", run.output)
         self.assertEqual(self.tree(self.folder), before)
         self.assertEqual(self.names(self.folder), [BUNDLE])
+
+    def test_the_copy_is_removed_when_the_previous_bundle_cannot_be_moved_aside(self):
+        """The first rename fails: nothing has moved yet, so the previous bundle is
+        where it was, and the copy this run made is this run's to remove."""
+        self.put("vendor")
+        self.assertEqual(self.install().returncode, 0)
+        before = self.tree(self.folder)
+        self.stand_in("mv", MV_REFUSES_FIRST_RENAME)
+        run = self.restore()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("could not be moved aside", run.output)
+        self.assertIn("Nothing in the folder was changed", run.output)
+        self.assertEqual(self.tree(self.folder), before)
+        # Neither temporary name is left in the folder.
+        self.assertEqual(self.names(self.folder), [BUNDLE])
+
+    # ---- What is installed is the built dylib, and its hash can be said ------------------
+
+    def test_install_refuses_when_the_dylib_inside_build_modded_is_not_the_built_one(self):
+        """tools/bundles.py goes by dates: it rebuilds build/modded when the bundle is
+        older than the dylib. A date can be wrong, so the dylib inside the bundle is
+        compared with the built one before anything is exchanged."""
+        self.put("vendor")
+        before = self.tree(self.folder)
+        self.stand_in("cmp", CMP_DYLIB_DIFFERS)
+        run = self.install()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn(str(bundles.MODDED_BUNDLE), run.output)
+        self.assertIn("is not the one that was built", run.output)
+        self.assertIn("Nothing was changed", run.output)
+        self.assertEqual(self.tree(self.folder), before)
+        self.assertEqual(self.names(self.folder), [BUNDLE])
+        self.assertFalse(self.backup.exists(), "the backup was made before the check")
+        self.assertEqual(self.sudo_calls(), [])
+        # What was compared: the dylib inside build/modded with the built one, first.
+        first = (self.bin / "cmp.log").read_text().splitlines()[0]
+        self.assertEqual(first, "cmp -s "
+                         f"{bundles.MODDED_BUNDLE / MACOS / bundles.DYLIB_NAME} {bundles.DYLIB}")
+
+    def test_install_fails_when_the_hash_of_the_installed_binary_cannot_be_read(self):
+        """The last line of an install is the hash of what it installed. A shasum that
+        fails prints nothing, and an empty hash must not pass for one: the run fails and
+        says so. The install itself is complete by then."""
+        self.put("vendor")
+        self.stand_in("shasum", SHASUM_FAILS)
+        run = self.install()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("could not be computed", run.output)
+        self.assertIn("could not be read", run.output)
+        self.assertNotIn("SHA-256 of its binary: \n", run.stdout)
+        self.assertEqual((self.target / EXECUTABLE).read_bytes(),
+                         (bundles.modded_bundle() / EXECUTABLE).read_bytes())
+        self.assertEqual(self.names(self.folder), [BUNDLE])
+
+    def test_restore_with_nothing_to_do_fails_when_the_hash_cannot_be_read(self):
+        """The same at the end of a restore that finds the original in place."""
+        self.put("vendor")
+        before = self.tree(self.folder)
+        self.stand_in("shasum", SHASUM_FAILS)
+        run = self.restore()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("could not be computed", run.output)
+        self.assertNotIn("SHA-256 of its binary: \n", run.stdout)
+        self.assertEqual(self.tree(self.folder), before)
 
     def test_the_previous_bundle_is_put_back_when_the_new_one_cannot_be_moved_in_place(self):
         """The one moment without a bundle in the folder is between the two renames. A
