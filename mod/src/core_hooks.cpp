@@ -6,6 +6,13 @@
 // the after-core hook and the core-timbre hook. The extern "C" aliases at the end of
 // the file are what the two stubs in hooks_arm64.S call.
 //
+// Both hooks find their oscillator's entry with lookupState, and never claim one. The
+// voice hook of the same oscillator invocation claimed or refreshed the entry a moment
+// before, and it is the only hook that writes the table or reads the clock. An
+// oscillator without an entry, which only the all-fresh overflow of the table can
+// bring about (osc_state.hpp), makes a hook return at once: nothing is written to its
+// buffer.
+//
 // The after-core hook body. aalto2mod_stub_after_core calls it after each processCore
 // call of AaltoOscillator::operator() returns — two per oscillator invocation — with
 // the carrier buffer the core wrote, the in7 row (the anchor of the frame layout), the
@@ -20,7 +27,7 @@
 // about 8 ms and every oscillator of every instance fades on its own.
 //
 // With AM off, the default, and no crossfade left to fade out, nothing is written:
-// the call looks the entry up, reads its three values and returns.
+// the call finds the entry, reads its three values and returns.
 //
 // The core-timbre hook body. aalto2mod_stub_core_timbre calls it inside processCore,
 // after the loop that made this half-block's modulator and before the code that
@@ -52,35 +59,41 @@ namespace aalto2mod {
 void afterCore(float* carrier, const float* in7, const float* mod,
                const void* frameSp, const void* osc) {
   (void)in7;  // the dump reads the sibling rows from frameSp's fixed offsets
-  OscState& st = stateFor(osc);
+  OscState* const st = lookupState(osc);
+  if (st == nullptr) {
+    return;
+  }
   if (probe::enabled()) {
-    probe::dumpCore(frameSp, carrier, mod, st.index);
+    probe::dumpCore(frameSp, carrier, mod, st->index);
   }
 
-  const bool enabled = st.am >= 0.5f;
-  const float depth = depthFromIndex(st.index);
+  const bool enabled = st->am >= 0.5f;
+  const float depth = depthFromIndex(st->index);
   // The route runs while it is on with a depth to modulate at, and for as long as its
   // crossfade is still fading back to dry: after the toggle went off, or the knob came
   // down to zero. Any other time it would leave the carrier as it is, so it does.
-  const bool running = (enabled && depth > 0.f) || st.amSmoother.y != 0.f;
+  const bool running = (enabled && depth > 0.f) || st->amSmoother.y != 0.f;
   if (!running) {
     return;
   }
-  applyAm(carrier, mod, depth, enabled ? 1.f : 0.f, st.amSmoother);
+  applyAm(carrier, mod, depth, enabled ? 1.f : 0.f, st->amSmoother);
 }
 
 void timbreMod(float* timbreArg, const float* mod, const void* osc) {
-  OscState& st = stateFor(osc);
-  const bool enabled = st.timbreMod >= 0.5f;
-  const float depth = depthFromIndex(st.index);
+  OscState* const st = lookupState(osc);
+  if (st == nullptr) {
+    return;
+  }
+  const bool enabled = st->timbreMod >= 0.5f;
+  const float depth = depthFromIndex(st->index);
   // The route runs while it is on with a depth to modulate at, and for as long as its
   // sweep is still fading back to the knob: after the toggle went off, or the knob came
   // down to zero. Any other time it would leave the timbre as it is, so it does.
-  const bool running = (enabled && depth > 0.f) || st.tmSmoother.y != 0.f;
+  const bool running = (enabled && depth > 0.f) || st->tmSmoother.y != 0.f;
   if (!running) {
     return;
   }
-  applyTimbreMod(timbreArg, mod, depth, enabled ? 1.f : 0.f, st.tmSmoother);
+  applyTimbreMod(timbreArg, mod, depth, enabled ? 1.f : 0.f, st->tmSmoother);
 }
 
 }  // namespace aalto2mod

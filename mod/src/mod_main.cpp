@@ -1,6 +1,7 @@
 #include "hooks.hpp"
 #include "log.hpp"
 #include "ml_types.hpp"
+#include "osc_state.hpp"
 #include "params.hpp"
 #include "probe.hpp"
 #include "ui.hpp"
@@ -78,6 +79,10 @@ __attribute__((constructor)) void onLoad() {
   // The plugin-call table initialises itself on first use: do that here, on the
   // loading thread, so the audio thread never sees the initialisation.
   (void)aalto2mod::ml::pluginApi();
+  // The same for the stale window of the oscillator state table, in ticks of
+  // mach_absolute_time(): it is computed here, once, and the audio thread only reads
+  // the stored window.
+  aalto2mod::initStaleWindow();
   // The probe's environment variables, read once; when the directory is unset the
   // audio hooks do no I/O at all.
   aalto2mod::probe::init();

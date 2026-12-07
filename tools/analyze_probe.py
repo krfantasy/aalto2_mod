@@ -519,9 +519,9 @@ def main() -> int:
     # ---- The results file ----------------------------------------------------------------
 
     out = ["# Oscillator probe results (Task 7)", "",
-           "The index readings at the last dumped call, at the top as the plan requires. "
-           "The static scenarios dump settled calls 589:604; timbre_step dumps calls 1:200 "
-           "of in1..in6 to follow the ramp.", ""]
+           "The index readings at the top are each the reading of the last core call of "
+           "the scenario's render, call 1208. The static scenarios dump buffers of settled "
+           "calls 589:604; timbre_step dumps calls 1:200 of in1..in6 to follow the ramp.", ""]
     out += [f"- `{name}`: index reading {show(index_readings.get(name))}" for name in SCENARIOS]
     out += ["", "## Facts (measured)", ""] + facts
     out += ["", "## Which voice each column reads", ""]

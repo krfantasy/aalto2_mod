@@ -158,8 +158,13 @@ holds for no other build.
   before the oscillator, and the meter reads that row.
 - **Switching timbre on in a held note makes a brief level swell** at full mod index:
   about +29 % for 10 ms. No click.
-- **At most 64 oscillators keep their own state.** An instance keeps four busy, so more
-  than 16 instances at once replace the oldest entries.
+- **One instance holds four entries of a table of 256.** An entry is reused once its
+  oscillator has not been processed for a second, so loading and unloading instances
+  does not fill the table. More than 64 instances processed at the same time have to
+  share it: an oscillator that loses its entry then starts its AM or timbre crossfade
+  over. One thing remains: an instance that starts within that second at the address
+  of one that had AM or timbre on carries the rest of that fade-out (110 ms at the
+  most), and it is heard only if a note sounds in that time.
 - **The toggles are additions to the oscillator panel.** No stock widget is moved.
   Clicking a caption's text does not toggle: its square is the control, as with the
   stock toggles.

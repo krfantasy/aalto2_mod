@@ -13,11 +13,12 @@
 #include <cstring>
 #include <limits>
 
-// stateFor's table is process-wide static storage. The stateFor test is the first to
-// touch it, so for it the table starts empty, with every slot free: the reads test
-// before it works on an entry of its own. The after-core test and the core-timbre
-// test at the end of the file come after the stateFor test on purpose: they are the
-// only others that reach the table.
+// The state table's tests each use a table of their own and times given as plain
+// numbers, so none of them depends on the clock, on the load constructor, or on the
+// order the tests run in. Only the reader-hook tests at the end of the file reach the
+// production table: each claims an entry for its own oscillator first, as the voice
+// hook would, or shows that its oscillator has none. In this binary nothing sets the
+// table's window, so an entry there is never stale and never given away.
 
 namespace {
 
@@ -66,7 +67,7 @@ TEST(refreshOscState_reads_the_four_paths_from_the_store) {
   alignas(16) unsigned char synthBytes[aalto2mod::b203::kSynthParamStore + 16] = {};
   const void* const synth = synthBytes;
   const void* const osc = synthBytes + aalto2mod::b203::kSynthParamStore + 8;
-  aalto2mod::OscState st{osc, -1.f, -1.f, -1.f, -1.f, {0.f}, {0.f}};
+  aalto2mod::OscState st{osc, 0, -1.f, -1.f, -1.f, -1.f, {0.f}, {0.f}};
 
   aalto2mod::refreshOscState(api, st, synth);
 
@@ -82,83 +83,260 @@ TEST(refreshOscState_reads_the_four_paths_from_the_store) {
   CHECK_EQ(st.osc, osc);
 }
 
-TEST(stateFor_keeps_64_distinct_oscillators) {
-  // 65 distinct addresses: 64 to fill the table, one more to evict.
-  unsigned char storage[65 * 16];
-  const void* p[65];
-  for (size_t i = 0; i < 65; ++i) {
-    p[i] = storage + i * 16;
+// ---- The state table -------------------------------------------------------------------------
+
+namespace {
+
+using aalto2mod::OscState;
+using aalto2mod::OscTable;
+using aalto2mod::kOscTableSize;
+using aalto2mod::lookupState;
+using aalto2mod::stateForAt;
+
+// The stale window the tests pass, in ticks.
+constexpr uint64_t kWindow = 1'000;
+
+// The address of oscillator `i`. The table only compares pointers, so these are never
+// dereferenced: each is a different, non-null address.
+const void* oscillator(size_t i) {
+  return reinterpret_cast<const void*>(0x1000 + 0x10 * i);
+}
+
+// Whether every value of the entry is zero, the two smoothers included: what a new
+// owner starts from.
+bool isReset(const OscState& entry) {
+  return entry.fm == 0.f && entry.am == 0.f && entry.timbreMod == 0.f && entry.index == 0.f &&
+         entry.amSmoother.y == 0.f && entry.tmSmoother.y == 0.f;
+}
+
+// Gives every value of the entry a number of its own, so that a reset shows on each.
+void writeValues(OscState& entry) {
+  entry.fm = 1.f;
+  entry.am = 2.f;
+  entry.timbreMod = 3.f;
+  entry.index = 4.f;
+  entry.amSmoother.y = 0.25f;
+  entry.tmSmoother.y = 0.5f;
+}
+
+// Whether the entry still holds what writeValues wrote into it.
+bool keepsValues(const OscState& entry) {
+  return entry.fm == 1.f && entry.am == 2.f && entry.timbreMod == 3.f && entry.index == 4.f &&
+         entry.amSmoother.y == 0.25f && entry.tmSmoother.y == 0.5f;
+}
+
+}  // namespace
+
+TEST(stateForAt_keeps_256_distinct_oscillators) {
+  CHECK_EQ(kOscTableSize, size_t{256});
+  OscTable table{};
+
+  // 256 distinct oscillators: as many distinct entries, each the first free slot in
+  // index order, and each starting from zeroed values with its owner's pointer in it.
+  for (size_t i = 0; i < kOscTableSize; ++i) {
+    OscState& entry = stateForAt(table, oscillator(i), 0, kWindow);
+    CHECK_EQ(&entry, &table.slots[i]);
+    CHECK_EQ(entry.osc, oscillator(i));
+    CHECK(isReset(entry));
   }
 
-  // 64 distinct pointers: 64 distinct entries, the first free slot in index order,
-  // each remembering its pointer and starting from zeroed values.
-  aalto2mod::OscState* entry[64];
-  for (size_t i = 0; i < 64; ++i) {
-    entry[i] = &aalto2mod::stateFor(p[i]);
-    CHECK_EQ(entry[i]->osc, p[i]);
-    CHECK_EQ(entry[i]->fm, 0.f);
-    CHECK_EQ(entry[i]->am, 0.f);
-    CHECK_EQ(entry[i]->timbreMod, 0.f);
-    CHECK_EQ(entry[i]->index, 0.f);
-    CHECK_EQ(entry[i]->amSmoother.y, 0.f);
-    CHECK_EQ(entry[i]->tmSmoother.y, 0.f);
+  // Asked again, inside the window: the same entry, with whatever the owner wrote.
+  writeValues(table.slots[7]);
+  OscState& again = stateForAt(table, oscillator(7), 1, kWindow);
+  CHECK_EQ(&again, &table.slots[7]);
+  CHECK(keepsValues(again));
+  // The others are where they were.
+  CHECK_EQ(table.slots[6].osc, oscillator(6));
+  CHECK_EQ(table.slots[8].osc, oscillator(8));
+}
+
+TEST(stateForAt_keeps_an_entry_refreshed_within_the_window) {
+  OscTable table{};
+  OscState& entry = stateForAt(table, oscillator(1), 0, kWindow);
+  writeValues(entry);
+
+  // At the edge of the window, exactly kWindow after the last refresh, the entry is
+  // still its owner's: the same one, values and smoothers as they were left.
+  OscState& again = stateForAt(table, oscillator(1), kWindow, kWindow);
+  CHECK_EQ(&again, &entry);
+  CHECK(keepsValues(again));
+}
+
+TEST(stateForAt_resets_an_entry_that_went_stale) {
+  OscTable table{};
+  OscState& entry = stateForAt(table, oscillator(1), 0, kWindow);
+  writeValues(entry);
+
+  // One tick past the window the owner has not been seen for too long, and the pointer
+  // may be a new oscillator's now, at the address of one that was freed. It gets the
+  // same slot, with nothing of the previous owner in it: a new instance on a recycled
+  // address inherits no crossfade.
+  OscState& again = stateForAt(table, oscillator(1), kWindow + 1, kWindow);
+  CHECK_EQ(&again, &entry);
+  CHECK_EQ(again.osc, oscillator(1));
+  CHECK(isReset(again));
+
+  // The refresh starts a new window: asked again inside it, the entry keeps what was
+  // written since.
+  writeValues(again);
+  OscState& once = stateForAt(table, oscillator(1), 2 * kWindow, kWindow);
+  CHECK_EQ(&once, &entry);
+  CHECK(keepsValues(once));
+}
+
+TEST(stateForAt_measures_staleness_from_the_last_refresh) {
+  OscTable table{};
+  OscState& entry = stateForAt(table, oscillator(1), 0, kWindow);
+  writeValues(entry);
+
+  // Refreshed at t = 0, 900, 1,800, …, 9,000: each refresh comes before the window has
+  // passed since the one before, so the entry is never stale however long the owner
+  // has been there in all, and nothing of it is reset.
+  for (uint64_t now = 900; now <= 9000; now += 900) {
+    OscState& again = stateForAt(table, oscillator(1), now, kWindow);
+    CHECK_EQ(&again, &entry);
+    CHECK(keepsValues(again));
   }
-  for (size_t i = 0; i < 64; ++i) {
-    for (size_t j = i + 1; j < 64; ++j) {
-      CHECK(entry[i] != entry[j]);
-    }
+}
+
+TEST(stateForAt_claims_a_free_slot_before_a_stale_one) {
+  OscTable table{};
+  OscState& a = stateForAt(table, oscillator(1), 0, kWindow);
+  writeValues(a);
+
+  // At t = kWindow + 1 A's slot is stale. B still takes slot 1, which is free, and not
+  // slot 0, which is stale and has the lower index.
+  OscState& b = stateForAt(table, oscillator(2), kWindow + 1, kWindow);
+  CHECK_EQ(&b, &table.slots[1]);
+  CHECK_EQ(b.osc, oscillator(2));
+  CHECK(isReset(b));
+
+  // A's entry is as it was left: stale, so free to be taken, but touched by no one.
+  CHECK_EQ(a.osc, oscillator(1));
+  CHECK(keepsValues(a));
+}
+
+TEST(stateForAt_prefers_a_stale_slot_over_a_fresh_one) {
+  OscTable table{};
+
+  // Every slot claimed at t = 0 ...
+  for (size_t i = 0; i < kOscTableSize; ++i) {
+    writeValues(stateForAt(table, oscillator(i), 0, kWindow));
+  }
+  // ... and all but the first refreshed at t = 600.
+  for (size_t i = 1; i < kOscTableSize; ++i) {
+    CHECK_EQ(&stateForAt(table, oscillator(i), 600, kWindow), &table.slots[i]);
   }
 
-  // Asking again for an existing pointer returns the same entry, with whatever the
-  // owner last wrote into it.
-  entry[7]->fm = 3.f;
-  entry[7]->index = 11.f;
-  CHECK_EQ(&aalto2mod::stateFor(p[7]), entry[7]);
-  CHECK_EQ(entry[7]->fm, 3.f);
-  CHECK_EQ(entry[7]->index, 11.f);
+  // At t = 1,600 the first is stale, 1,600 since its last refresh, and the others are
+  // not, 1,000 being the edge of the window. A 257th oscillator takes exactly the
+  // stale one's slot, reset for it ...
+  OscState& taken = stateForAt(table, oscillator(kOscTableSize), 1600, kWindow);
+  CHECK_EQ(&taken, &table.slots[0]);
+  CHECK_EQ(taken.osc, oscillator(kOscTableSize));
+  CHECK(isReset(taken));
+  // ... and the 255 others keep their entries and their values.
+  for (size_t i = 1; i < kOscTableSize; ++i) {
+    CHECK_EQ(table.slots[i].osc, oscillator(i));
+    CHECK(keepsValues(table.slots[i]));
+  }
+}
 
-  // The table is full. The 65th pointer reuses slot 0, the first slot of the
-  // replacement cursor, and that entry is reset for its new owner: its values, and
-  // the crossfades its AM and timbre routes were in the middle of.
-  entry[0]->fm = 5.f;
-  entry[0]->am = 6.f;
-  entry[0]->timbreMod = 7.f;
-  entry[0]->index = 8.f;
-  entry[0]->amSmoother.y = 0.25f;
-  entry[0]->tmSmoother.y = 0.75f;
-  aalto2mod::OscState& fifth = aalto2mod::stateFor(p[64]);
-  CHECK_EQ(&fifth, entry[0]);
-  CHECK_EQ(fifth.osc, p[64]);
-  CHECK_EQ(fifth.fm, 0.f);
-  CHECK_EQ(fifth.am, 0.f);
-  CHECK_EQ(fifth.timbreMod, 0.f);
-  CHECK_EQ(fifth.index, 0.f);
-  CHECK_EQ(fifth.amSmoother.y, 0.f);
-  CHECK_EQ(fifth.tmSmoother.y, 0.f);
+TEST(stateForAt_takes_the_stalest_slot_when_all_are_fresh) {
+  OscTable table{};
 
-  // The cursor advanced by one: the displaced pointer, asked again, is new to the
-  // table and takes slot 1, displacing p[1]; p[1] then takes slot 2. Every claim
-  // resets the entry, both smoothers included.
-  entry[1]->amSmoother.y = 0.75f;
-  entry[1]->tmSmoother.y = 0.125f;
-  aalto2mod::OscState& back = aalto2mod::stateFor(p[0]);
-  CHECK_EQ(&back, entry[1]);
-  CHECK_EQ(back.osc, p[0]);
-  CHECK_EQ(back.fm, 0.f);
-  CHECK_EQ(back.index, 0.f);
-  CHECK_EQ(back.amSmoother.y, 0.f);
-  CHECK_EQ(back.tmSmoother.y, 0.f);
-  aalto2mod::OscState& one = aalto2mod::stateFor(p[1]);
-  CHECK_EQ(&one, entry[2]);
-  CHECK_EQ(one.osc, p[1]);
+  // 256 entries with the stamps 1 … 256: nothing is free and nothing is stale.
+  for (size_t i = 0; i < kOscTableSize; ++i) {
+    OscState& entry = stateForAt(table, oscillator(i), i + 1, kWindow);
+    CHECK_EQ(&entry, &table.slots[i]);
+  }
 
-  // The entries that were not replaced keep their oscillators, and the table still
-  // has 64 entries.
-  CHECK_EQ(&aalto2mod::stateFor(p[64]), entry[0]);
-  CHECK_EQ(&aalto2mod::stateFor(p[0]), entry[1]);
-  CHECK_EQ(&aalto2mod::stateFor(p[1]), entry[2]);
-  CHECK_EQ(&aalto2mod::stateFor(p[3]), entry[3]);
-  CHECK_EQ(&aalto2mod::stateFor(p[63]), entry[63]);
+  // At t = 257 the 257th oscillator takes the slot stamped 1, the one seen longest
+  // ago, and finds it reset ...
+  OscState& taken = stateForAt(table, oscillator(kOscTableSize), 257, kWindow);
+  CHECK_EQ(&taken, &table.slots[0]);
+  CHECK_EQ(taken.osc, oscillator(kOscTableSize));
+  CHECK(isReset(taken));
+  // ... and no other entry moved.
+  for (size_t i = 1; i < kOscTableSize; ++i) {
+    CHECK_EQ(table.slots[i].osc, oscillator(i));
+  }
+
+  // The displaced oscillator, asking at t = 258, is new to the table; it takes the
+  // slot stamped 2.
+  OscState& back = stateForAt(table, oscillator(0), 258, kWindow);
+  CHECK_EQ(&back, &table.slots[1]);
+  CHECK_EQ(back.osc, oscillator(0));
+  CHECK(isReset(back));
+
+  // Of two slots seen equally long ago, the one with the lower index goes first. The
+  // first two stamps are made equal for it.
+  OscTable tied{};
+  for (size_t i = 0; i < kOscTableSize; ++i) {
+    stateForAt(tied, oscillator(i), i < 2 ? 5 : i + 10, kWindow);
+  }
+  OscState& first = stateForAt(tied, oscillator(kOscTableSize), 300, kWindow);
+  CHECK_EQ(&first, &tied.slots[0]);
+  OscState& second = stateForAt(tied, oscillator(0), 301, kWindow);
+  CHECK_EQ(&second, &tied.slots[1]);
+}
+
+TEST(stateForAt_never_treats_a_zero_window_as_stale) {
+  // A window of 0 means nothing is stale, however far `now` moves: that is the window
+  // before the load constructor has set it, and in a unit test that passes none.
+  OscTable table{};
+  OscState& entry = stateForAt(table, oscillator(1), 0, 0);
+  writeValues(entry);
+  const uint64_t later = 1ull << 40;
+  OscState& again = stateForAt(table, oscillator(1), later, 0);
+  CHECK_EQ(&again, &entry);
+  CHECK(keepsValues(again));
+
+  // The table full and every entry older than anything: no entry is reset by its age.
+  // A new oscillator still gets one, the one seen longest ago, and that one is reset.
+  for (size_t i = 2; i <= kOscTableSize; ++i) {
+    writeValues(stateForAt(table, oscillator(i), later, 0));
+  }
+  OscState& taken = stateForAt(table, oscillator(kOscTableSize + 1), later + 1, 0);
+  CHECK_EQ(&taken, &table.slots[0]);
+  CHECK_EQ(taken.osc, oscillator(kOscTableSize + 1));
+  CHECK(isReset(taken));
+  for (size_t i = 1; i < kOscTableSize; ++i) {
+    CHECK(keepsValues(table.slots[i]));
+  }
+}
+
+TEST(lookupState_changes_nothing) {
+  OscTable table{};
+
+  // Four claims, 10 ticks apart. At t = 1,031 all four entries are past the window.
+  for (size_t i = 0; i < 4; ++i) {
+    writeValues(stateForAt(table, oscillator(i), 10 * i, kWindow));
+  }
+  const uint64_t now = 30 + kWindow + 1;
+  const OscTable before = table;  // the whole table, byte for byte
+
+  // A known pointer has its entry ...
+  for (size_t i = 0; i < 4; ++i) {
+    CHECK_EQ(lookupState(table, oscillator(i)), &table.slots[i]);
+  }
+  // ... and an unknown one has none.
+  CHECK_EQ(lookupState(table, oscillator(4)), nullptr);
+
+  // The table is as it was: the pointer, the stamp and the values of every slot.
+  CHECK(std::memcmp(&before, &table, sizeof table) == 0);
+
+  // An entry that was stale is stale still. Asked for past the window, it is reset.
+  OscState& again = stateForAt(table, oscillator(0), now, kWindow);
+  CHECK_EQ(&again, &table.slots[0]);
+  CHECK(isReset(again));
+}
+
+TEST(staleTicksFromTimebase_turns_one_second_into_ticks) {
+  // One tick is numer/denom nanoseconds. This machine's clock, at 24 MHz, has the
+  // timebase 125/3.
+  CHECK_EQ(aalto2mod::staleTicksFromTimebase(125, 3), 24'000'000ull);
+  CHECK_EQ(aalto2mod::staleTicksFromTimebase(1, 1), 1'000'000'000ull);
 }
 
 // ---- The FM gate -----------------------------------------------------------------------------
@@ -195,7 +373,7 @@ const int kOsc = 0;  // an address for the entry's owner; the gate never looks a
 // An entry at the full index knob, `fm` as given and the other two toggles on: the
 // case where the gate has something to do, and where it must leave everything alone.
 aalto2mod::OscState stateWithFm(float fm) {
-  return aalto2mod::OscState{&kOsc, fm, 1.f, 1.f, aalto2mod::kIndexFullScale, {0.f}, {0.f}};
+  return aalto2mod::OscState{&kOsc, 0, fm, 1.f, 1.f, aalto2mod::kIndexFullScale, {0.f}, {0.f}};
 }
 
 }  // namespace
@@ -214,7 +392,7 @@ TEST(fmGateCloses_only_when_fm_is_off) {
     for (float timbreMod : {0.f, 0.5f, 1.f}) {
       for (float index : {0.f, 5.5f, aalto2mod::kIndexFullScale}) {
         const auto state = [&](float fm) {
-          return aalto2mod::OscState{&kOsc, fm, am, timbreMod, index, {0.f}, {0.f}};
+          return aalto2mod::OscState{&kOsc, 0, fm, am, timbreMod, index, {0.f}, {0.f}};
         };
         CHECK(aalto2mod::fmGateCloses(state(0.f)));
         CHECK(aalto2mod::fmGateCloses(state(0.49f)));
@@ -277,9 +455,9 @@ double rampedTo(double start, double target, size_t samples) {
 
 }  // namespace
 
-// afterCore is the after-core hook body, and it reaches the state table through
-// stateFor. That is why it is defined after the stateFor test and runs after it: when
-// it starts, the table is full, and its oscillator takes a slot by replacement.
+// The hook finds its oscillator's entry by pointer and never claims one. So the entry
+// is claimed here first, with stateFor as the voice hook claims it, and the hook is
+// called for the same oscillator.
 TEST(afterCore_runs_the_am_route_while_it_is_on_or_fading_out) {
   // The buffers of one core call: the carrier the core wrote, and the modulator it
   // kept. The modulated carrier is the carrier times the modulator.
@@ -290,9 +468,10 @@ TEST(afterCore_runs_the_am_route_while_it_is_on_or_fading_out) {
     mod[i] = -static_cast<float>(i + 1) * 0.125f;  // -0.125 … -8
   }
 
-  // The oscillator, and the entry the hook will find for it. in7 and the frame are
-  // null: the probe is off, and nothing else in the hook reads them.
-  alignas(16) unsigned char oscStorage[16] = {};
+  // The oscillator, and the entry claimed for it: a new one, so everything in it is
+  // zero. in7 and the frame are null: the probe is off, and nothing else in the hook
+  // reads them.
+  static unsigned char oscStorage[16] = {};  // an address no test before used
   const void* const osc = oscStorage;
   aalto2mod::OscState& st = aalto2mod::stateFor(osc);
   CHECK_EQ(st.osc, osc);
@@ -409,6 +588,38 @@ TEST(afterCore_runs_the_am_route_while_it_is_on_or_fading_out) {
   untouched();
 }
 
+TEST(afterCore_leaves_the_carrier_alone_while_the_oscillator_has_no_entry) {
+  // The hook goes to its oscillator's entry by pointer. An oscillator without one —
+  // the one way is the all-fresh overflow — must find its carrier as the core wrote
+  // it, whatever its toggles are.
+  static unsigned char noEntry[16] = {};  // an address no test before claimed
+  const void* const osc = noEntry;
+  CHECK_EQ(aalto2mod::lookupState(osc), nullptr);
+
+  alignas(16) float carrier[kFloatsPerRow];
+  alignas(16) float before[kFloatsPerRow];
+  alignas(16) float mod[kFloatsPerRow];
+  for (size_t i = 0; i < kFloatsPerRow; ++i) {
+    carrier[i] = patternAt(i);
+    mod[i] = -static_cast<float>(i + 1) * 0.125f;
+  }
+  std::memcpy(before, carrier, sizeof before);
+
+  aalto2mod::afterCore(carrier, nullptr, mod, nullptr, osc);
+  CHECK_EQ(firstDifference(carrier, before, kFloatsPerRow), kFloatsPerRow);
+  // The hook claimed nothing for it either.
+  CHECK_EQ(aalto2mod::lookupState(osc), nullptr);
+
+  // The same call does write the carrier of an oscillator whose entry says the route
+  // is on: these are buffers the route acts on.
+  static unsigned char routed[16] = {};
+  aalto2mod::OscState& st = aalto2mod::stateFor(routed);
+  st.am = 1.f;
+  st.index = aalto2mod::kIndexFullScale;
+  aalto2mod::afterCore(carrier, nullptr, mod, nullptr, routed);
+  CHECK(firstDifference(carrier, before, kFloatsPerRow) < kFloatsPerRow);
+}
+
 // ---- The core-timbre hook --------------------------------------------------------
 
 namespace {
@@ -421,11 +632,10 @@ float clampedAt(size_t i) {
 
 }  // namespace
 
-// timbreMod is the core-timbre hook body, and it reaches the state table through
-// stateFor. Like the after-core test it is defined after the stateFor test and runs
-// after it, so the table is full when it starts. Whichever entry its oscillator gets,
-// a fresh one or one a test before it left behind, the test gives the entry its own
-// toggle and index values and checks that the sweep starts at zero.
+// The hook finds its oscillator's entry by pointer and never claims one. So the entry
+// is claimed here first, with stateFor as the voice hook claims it, and the hook is
+// called for the same oscillator. The test gives the entry its own toggle and index
+// values and checks that the sweep starts at zero.
 TEST(timbreMod_runs_the_route_while_it_is_on_or_fading_out) {
   // The buffers of one core call at the site: the timbre the core is about to consume,
   // and the modulator its first loop has just written, here between -1 and 1.
@@ -436,8 +646,9 @@ TEST(timbreMod_runs_the_route_while_it_is_on_or_fading_out) {
     mod[i] = static_cast<float>(i) / 32.f - 1.f;  // -1 … 0.96875
   }
 
-  // The oscillator, and the entry the hook will find for it.
-  alignas(16) unsigned char oscStorage[16] = {};
+  // The oscillator, and the entry claimed for it: a new one, so everything in it is
+  // zero.
+  static unsigned char oscStorage[16] = {};  // an address no test before used
   const void* const osc = oscStorage;
   aalto2mod::OscState& st = aalto2mod::stateFor(osc);
   CHECK_EQ(st.osc, osc);
@@ -556,4 +767,35 @@ TEST(timbreMod_runs_the_route_while_it_is_on_or_fading_out) {
   // still its oscillator's.
   CHECK_EQ(st.amSmoother.y, 0.5f);
   CHECK_EQ(st.osc, osc);
+}
+
+TEST(timbreMod_leaves_the_timbre_alone_while_the_oscillator_has_no_entry) {
+  // As for the after-core hook: an oscillator without an entry must find its timbre
+  // buffer as the resampler drew it, whatever its toggles are.
+  static unsigned char noEntry[16] = {};  // an address no test before claimed
+  const void* const osc = noEntry;
+  CHECK_EQ(aalto2mod::lookupState(osc), nullptr);
+
+  alignas(16) float timbre[kFloatsPerRow];
+  alignas(16) float before[kFloatsPerRow];
+  alignas(16) float mod[kFloatsPerRow];
+  for (size_t i = 0; i < kFloatsPerRow; ++i) {
+    timbre[i] = clampedAt(i);
+    mod[i] = static_cast<float>(i) / 32.f - 1.f;
+  }
+  std::memcpy(before, timbre, sizeof before);
+
+  aalto2mod::timbreMod(timbre, mod, osc);
+  CHECK_EQ(firstDifference(timbre, before, kFloatsPerRow), kFloatsPerRow);
+  // The hook claimed nothing for it either.
+  CHECK_EQ(aalto2mod::lookupState(osc), nullptr);
+
+  // The same call does write the buffer of an oscillator whose entry says the route
+  // is on: these are buffers the route acts on.
+  static unsigned char routed[16] = {};
+  aalto2mod::OscState& st = aalto2mod::stateFor(routed);
+  st.timbreMod = 1.f;
+  st.index = aalto2mod::kIndexFullScale;
+  aalto2mod::timbreMod(timbre, mod, routed);
+  CHECK(firstDifference(timbre, before, kFloatsPerRow) < kFloatsPerRow);
 }
