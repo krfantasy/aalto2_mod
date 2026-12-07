@@ -48,10 +48,10 @@ displaced instruction, which is that same word, and continues at "Return to".
 | core-fm | `0x17665c` | `0x2940300d` | `ldp w13, w12, [x0]` | `0x176660` | `aalto::AaltoOscillator::processCore` |
 | core-timbre | `0x17674c` | `0x290032ad` | `stp w13, w12, [x21]` | `0x176750` | `aalto::AaltoOscillator::processCore` |
 | after-core | `0x17a66c` | `0x52800009` | `mov w9, #0` | `0x17a670` | `aalto::AaltoOscillator::operator()` |
-| osc-ui | `0x6be58` | `0xa94c7bfd` | `ldp x29, x30, [sp, #0xc0]` | `0x6be5c` | `ml::Collection<ml::Widget>::add_unique<SVGImage, …>` |
+| osc-ui | `0x6b7dc` | `0xf85583a8` | `ldur x8, [x29, #-0xa8]` | `0x6b7e0` | `AaltoSynthView::makeOscWidgets(ml::Rect)` |
 
-Every return point is four bytes past its site. The osc-ui site is not in
-`makeOscWidgets` itself; see "The osc-ui site" below.
+Every return point is four bytes past its site. The osc-ui site is the stack-protector
+load at the single normal exit of `makeOscWidgets`; see "The osc-ui site" below.
 
 ## Plugin functions called by absolute address
 
@@ -168,9 +168,21 @@ Calling convention, as it matters for the mod:
 
 **`AaltoSynthView`.**
 
-- `*(view + 8) + 0x210` is the `Collection<ml::Widget>` that stock toggles are added to.
-- Grid cell width and height are floats at `+ 0x1020` and `+ 0x1024`.
+- `*(view + 8)` is the object that holds the widget collections. `+ 0x210` in it is the
+  `Collection<ml::Widget>` that every control with a parameter goes to, the stock
+  toggles included (0x5bfd0). `+ 0x218` is the one `addControlLabel` adds its
+  `TextLabel`s to (0x59698) and `makeOscWidgets` its three SVG images (0x69c50). A
+  collection is one word, the `Tree*`, null until something is added to it. A `Tree` is
+  32 bytes, with the first node in key order at `+0`, the end node at `+8` and the node
+  count at `+0x10`; a node is 72 bytes, with its left, right and parent links at `+0`,
+  `+8` and `+0x10`, its key at `+0x20` and the widget's `unique_ptr` at `+0x40`.
 - A widget's `PropertyTree` is at widget `+ 8`.
+- Three floats tell the stock code what a toggle looks like, all in grid cells:
+  `+ 0x1020` and `+ 0x1024` are the width and the height of its bounds rectangle, and
+  `+ 0x1028` is its `size` (0x5bed0–0x5bf18). They measure 0.46, 0.424 and 0.125 in the
+  editor host; the first two are not the pixel size of a grid cell. The size of a label
+  made by `addControlLabel` is two floats at `+ 0xe98`, and what is added to its
+  position two floats at `+ 0xeb0`. The numbers are in `docs/ui-geometry.md`.
 
 **Register liveness** at the hook return points, caller-saved registers only, read before
 written:
@@ -180,6 +192,8 @@ written:
   store. No vector register.
 - voice, `0x27c18`: `x8`.
 - params, `0x8454`: none. The displaced load supplies `x19` and `x20`.
+- osc-ui, `0x6b7e0`: `x8`, which the displaced load supplies. `x9` is written before it
+  is read and the first branch follows its own `cmp`.
 
 ## Corrections to the handoff
 
@@ -211,31 +225,47 @@ written:
 4. **Host parameters.** Host parameters are those with an `automatable` property. Their
    IDs are name hashes, with a collision check.
 
+5. **The osc-ui site is the exit of `makeOscWidgets`, not of `add_unique<SVGImage, …>`.**
+   The handoff's `0x6be58` is the epilogue of that callee (`0x6bd94`), which
+   `makeOscWidgets()` calls three times early, with `x19` the tree's root node and `x20`
+   the new image. The site that sees the whole panel is `0x6b7dc`; see "The osc-ui site".
+
+6. **The floats at `view + 0x1020` and `+ 0x1024` are not the pixel size of a grid cell.**
+   They are the width and the height, in cells, of the bounds every stock toggle is
+   given, and `+ 0x1028` is the toggle's `size`. The probe measured 0.46, 0.424 and
+   0.125 for them (`docs/ui-geometry.md`). A widget's `bounds` are in cells too; the
+   pixel scale is applied when the widget is drawn.
+
 ## The osc-ui site
 
-Facts about `0x6be58` that the panel work depends on. They were found while checking the
-table for this file.
+Facts about `0x6b7dc` that the panel work depends on. The site was moved here from
+`0x6be58` on 2026-12-07.
 
-- The site is the epilogue of
+- The site is the stack-protector load at the single normal exit of
+  `AaltoSynthView::makeOscWidgets(ml::Rect)` (`0x689a4`, 13,296 bytes). The code before
+  it destroys the function's temporaries, so every widget of the oscillator panel exists
+  when it runs.
+- `makeWidgets()` is its only caller: `bl` at `0x758b0`, with `x1` the address of a
+  24-byte `ml::Rect` in its own frame. `CLAPPlugin<…>::initializeViewIfNeeded`
+  (`0x526c8`) calls `makeWidgets` once per plugin instance, guarded by a flag byte at
+  `+0x121` (`0x526ec`), and then `connectWidgetsToParameters` (`0x5270c`).
+- At the site `x19` is the view and `x20` points to that `ml::Rect`. The prologue sets
+  them (`mov x20, x1` at `0x689e8`, `mov x19, x0` at `0x689ec`) and no instruction of
+  the normal path writes them again. `x29` is the frame pointer, and `sp` is `x29 − 0x1b60`,
+  16-byte aligned.
+- The `ml::Rect` is 24 bytes: a vptr, then `x` at `+8`, `y` at `+0xc`, `w` at `+0x10` and
+  `h` at `+0x14`, in grid cells. `makeWidgets` copies the four floats from its table of
+  sections at `0x2d7010`; the oscillator's is at `0x2d7070`: `Rect(0, 4.5, 3, 2.5)`.
+- From the return point `0x6b7e0` the stock code loads the canary into `x9`, compares it
+  with `x8` and branches to `__stack_chk_fail` on a mismatch (`0x6b7f0`); otherwise it
+  restores the frame and returns (`0x6b7f4`–`0x6b824`). No branch in the slice targets
+  `0x6b7dc`–`0x6b824`.
+- `0x6be58`, first taken for this site, is the epilogue of
   `ml::Collection<ml::Widget>::add_unique<SVGImage, std::initializer_list<ml::NamedValue>>`
-  (`0x6bd94`, 288 bytes), not of `AaltoSynthView::makeOscWidgets()`.
-- `makeOscWidgets()` (`0x689a4`, 13,296 bytes) calls that function three times, at
-  `0x69c64`, `0x69dc4` and `0x69f2c`. All three are in the first half of the function, so
-  a hook there runs three times per `makeOscWidgets()` call, before the rest of the
-  oscillator panel exists.
-- At the site, `x19` and `x20` are the callee's own values, not the caller's:
-  - `0x6bda8` loads `x19 = [collection]`, the root node of the widget tree. `x19` is 0 on
-    the early return for an empty tree (`0x6bdac`).
-  - `0x6bde0` sets `x20` to the `SVGImage` it just allocated.
-- `makeOscWidgets()` keeps its view in `x19` and its `lev` in `x20` (`0x689ec`,
-  `0x689e8`). The callee saves them in its own frame: the view at `[sp + 0xb8]` and `lev`
-  at `[sp + 0xb0]`. The instruction at the return point `0x6be5c` restores them.
-- A stub that hands `x19` and `x20` to its C++ code as view and lev hands it the tree's
-  root node and a widget instead. The view and `lev` are on the stack at the offsets
-  above.
-- Stock toggles are added to a different collection: `makeInputWidgets()` passes
-  `*(view + 8) + 0x210` at `0x5bfd0` (`x20 = [view + 8]` at `0x5be34`). The three
-  `SVGImage` calls pass `*(view + 8) + 0x218` (`0x69af4`, then `0x69c50`).
+  (`0x6bd94`). `makeOscWidgets()` calls that function three times, at `0x69c64`,
+  `0x69dc4` and `0x69f2c`, early and before the rest of the panel exists. There `x19` and
+  `x20` are the callee's own values: the root node of the widget tree (`0x6bda8`) and the
+  `SVGImage` just allocated (`0x6bde0`).
 
 ## How the values were checked
 
@@ -248,7 +278,8 @@ Checked against the binary named above on 2026-12-06, all read-only:
   return point is the site plus four.
 - The symbol at each of the twelve function addresses, and the `__stubs` entry of the
   thirteenth.
-- Every offset in "Structures", except the two grid-cell floats, in the plugin's own code.
+- Every offset in "Structures", except the two floats at `view + 0x1020` and `+ 0x1024`,
+  in the plugin's own code.
 - The sizes and member offsets in "Object layouts", in the plugin's own code, except
   `copy` at 121.
 - The five path hashes, by recomputing them.
@@ -267,9 +298,24 @@ nm -arch arm64 -n "Aalto 2" | c++filt | grep '^00000000002778cc'
 Words are read straight from the file: the arm64 slice starts at `0x9a8000`, and an
 address is the offset within the slice.
 
-Not re-derived for this file, and carried over from the planning research: the grid cell
-floats at `view + 0x1020` and `+ 0x1024`, `copy` at 121 in `ml::Path`, the
-register-liveness list, the calling convention notes, and correction 4.
+Not re-derived for this file, and carried over from the planning research: `copy` at 121
+in `ml::Path`, the register-liveness entries other than osc-ui's, the calling convention
+notes, and correction 4.
+
+Re-checked on 2026-12-07 for the osc-ui hook, read-only, on the thin slice:
+
+- The word at `0x6b7dc`, the instructions around it, that no branch in the slice targets
+  `0x6b7dc`–`0x6b824`, and which instructions of `makeOscWidgets` write `x19`, `x20`,
+  `x29` and `sp`.
+- The layout of `ml::Rect`, of a collection's tree and its nodes, and of a widget's
+  `PropertyTree`, in the plugin's constructors, accessors and loops.
+- The three floats a stock toggle is made from, and how `ToggleButton::draw` uses
+  `bounds` and `size`.
+
+Measured the same day by the probe in the SDK's `editorhost` sample
+(`docs/ui-geometry.md`): the section rectangle, the bounds of the two labels and of the
+seven stock toggles, and the three view floats, which settle what `+ 0x1020` and
+`+ 0x1024` are.
 
 ## Hosting facts (Task 4, the offline harness)
 

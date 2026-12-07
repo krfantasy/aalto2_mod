@@ -3,6 +3,7 @@
 #include "ml_types.hpp"
 #include "params.hpp"
 #include "probe.hpp"
+#include "ui.hpp"
 
 #include "aalto_build.hpp"
 
@@ -10,7 +11,7 @@
 #include <string>
 #include <unistd.h>
 
-// The stubs of the four hooks and the resume addresses they load, C linkage so
+// The stubs of the five hooks and the resume addresses they load, C linkage so
 // the assembly references the plain names. mod_main.cpp fills each global in
 // before its hook is installed: the plugin's load address is random per run and
 // must not be baked into the stubs as movz/movk immediates.
@@ -19,10 +20,12 @@ uint64_t g_aalto2mod_params_resume = 0;
 uint64_t g_aalto2mod_voice_resume = 0;
 uint64_t g_aalto2mod_after_core_resume = 0;
 uint64_t g_aalto2mod_core_timbre_resume = 0;
+uint64_t g_aalto2mod_osc_ui_resume = 0;
 void aalto2mod_stub_ctor();
 void aalto2mod_stub_voice();
 void aalto2mod_stub_after_core();
 void aalto2mod_stub_core_timbre();
+void aalto2mod_stub_osc_ui();
 }
 
 namespace {
@@ -78,9 +81,12 @@ __attribute__((constructor)) void onLoad() {
   // The probe's environment variables, read once; when the directory is unset the
   // audio hooks do no I/O at all.
   aalto2mod::probe::init();
+  // The same for the GUI probe: its widget dump stays off unless asked for.
+  aalto2mod::readUiProbeFlag();
 
-  // The audio hooks install only on top of the params hook: without the parameters
-  // they would read, the stock behavior is the safe state.
+  // The later hooks install only on top of the params hook: without the parameters
+  // they would read, the stock behavior is the safe state. That goes for the GUI hook
+  // too: what belongs on its panel are the toggles of the three parameters.
   if (g_paramsInstalled) {
     g_aalto2mod_voice_resume = base + aalto2mod::b203::kReturnVoice;
     const aalto2mod::HookSpec voice{base + aalto2mod::b203::kSiteVoice,
@@ -105,5 +111,13 @@ __attribute__((constructor)) void onLoad() {
                                          "timbre"};
     const bool timbreInstalled = aalto2mod::installHook(coreTimbre, g_cave);
     aalto2mod::logLine(timbreInstalled ? "installed timbre" : "skip timbre");
+
+    g_aalto2mod_osc_ui_resume = base + aalto2mod::b203::kReturnOscUi;
+    const aalto2mod::HookSpec oscUi{base + aalto2mod::b203::kSiteOscUi,
+                                    aalto2mod::b203::kWordOscUi,
+                                    reinterpret_cast<const void*>(&aalto2mod_stub_osc_ui),
+                                    "osc-ui"};
+    const bool oscUiInstalled = aalto2mod::installHook(oscUi, g_cave);
+    aalto2mod::logLine(oscUiInstalled ? "installed osc-ui" : "skip osc-ui");
   }
 }

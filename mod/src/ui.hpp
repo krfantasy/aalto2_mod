@@ -1,0 +1,180 @@
+#pragma once
+
+// The oscillator panel's geometry, read where AaltoSynthView::makeOscWidgets returns.
+//
+// aalto2mod_stub_osc_ui hands onOscWidgets the view and the rectangle of the oscillator
+// section, after every stock widget of the panel has been built. The probe logs two
+// lines — the section rectangle and the view's floats — and, only when
+// AALTO2MOD_UI_PROBE is set at load time, one line per widget of the two collections
+// the panel's labels and controls live in.
+//
+// GUI thread: everything here may allocate and log. The plugin is only read, and only
+// through the ml::Api table a function is handed, so the unit tests run it all against
+// the fake table.
+
+#include "ml_types.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <string>
+
+namespace aalto2mod {
+
+// Where the probe's lines go: logLine in the plugin, a vector in the unit tests.
+using LogSink = std::function<void(const std::string&)>;
+
+// ---- the section rectangle ------------------------------------------------------------------
+
+// The rectangle makeOscWidgets received, without the vptr of the plugin's 24-byte
+// ml::Rect. The four numbers are in grid cells.
+struct SectionRect {
+  float x, y, w, h;
+};
+
+SectionRect readSectionRect(const void* rect);
+
+// ---- the collections of widgets -------------------------------------------------------------
+
+// A Tree of a Collection<ml::Widget>, with only the fields named that the walk reads.
+// The end node is the second word itself: its address is tree + 8, it is the root's
+// parent, and its own word is the root.
+struct WidgetTree {
+  const void* begin;   // the first node in key order, or the end node while empty
+  const void* root;    // the end node's word
+  uint64_t size;       // the node count
+  const void* value;   // unused at the top of a collection
+};
+
+// A node of that tree. Its three std::map links come first, then the key and, at
+// +0x28, the Tree of the rest of the widget's name, whose value is the widget's
+// unique_ptr: null for a node whose name has more than one segment left, whose widgets
+// are one level down.
+struct WidgetNode {
+  const WidgetNode* left;
+  const WidgetNode* right;
+  const WidgetNode* parent;
+  const void* colour;
+  uint64_t key;
+  const void* childTreeBegin;
+  const void* childTreeEnd;
+  uint64_t childTreeSize;
+  const void* widget;
+};
+
+static_assert(sizeof(WidgetTree) == b203::kTreeBytes);
+static_assert(offsetof(WidgetTree, begin) == b203::kTreeBeginOffset);
+static_assert(offsetof(WidgetTree, root) == b203::kTreeEndNodeOffset);
+static_assert(offsetof(WidgetTree, size) == b203::kTreeSizeOffset);
+static_assert(offsetof(WidgetTree, value) == b203::kTreeValueOffset);
+static_assert(sizeof(WidgetNode) == b203::kNodeBytes);
+static_assert(offsetof(WidgetNode, left) == b203::kNodeLeftOffset);
+static_assert(offsetof(WidgetNode, right) == b203::kNodeRightOffset);
+static_assert(offsetof(WidgetNode, parent) == b203::kNodeParentOffset);
+static_assert(offsetof(WidgetNode, key) == b203::kNodeKeyOffset);
+static_assert(offsetof(WidgetNode, childTreeBegin) == b203::kNodeChildTreeOffset);
+static_assert(offsetof(WidgetNode, childTreeEnd) ==
+              b203::kNodeChildTreeOffset + b203::kTreeEndNodeOffset);
+static_assert(offsetof(WidgetNode, widget) == b203::kNodeValueOffset);
+
+// The node after `node` in key order. The end node comes back once `node` is the last
+// one: the root's parent is the end node, whose word is the root, so the climb stops
+// at the root as it does at any left child.
+inline const WidgetNode* nextWidgetNode(const WidgetNode* node) {
+  if (node->right != nullptr) {
+    const WidgetNode* leftmost = node->right;
+    while (leftmost->left != nullptr) {
+      leftmost = leftmost->left;
+    }
+    return leftmost;
+  }
+  const WidgetNode* parent = node->parent;
+  while (parent != nullptr && parent->left != node) {
+    node = parent;
+    parent = node->parent;
+  }
+  return parent;
+}
+
+// What a walk stepped through, and the node count the tree claims for itself. The two
+// agree once the end node was reached.
+struct WidgetWalk {
+  size_t nodes;
+  uint64_t treeSize;
+};
+
+// Calls visit(widget), in key order, for every node of `collection` that holds a widget,
+// and returns what it walked. A node without one is stepped over. A collection nothing
+// was ever added to holds a null Tree and is walked zero times. The walk ends at the end
+// node, and never steps further than the node count the tree claims: a tree that loops
+// cannot keep the GUI thread for good.
+template <class Visitor>
+WidgetWalk forEachWidget(const void* collection, Visitor&& visit) {
+  const auto* const* slot = static_cast<const WidgetTree* const*>(collection);
+  const WidgetTree* tree = *slot;
+  if (tree == nullptr) {
+    return {0, 0};
+  }
+  const auto* end = reinterpret_cast<const WidgetNode*>(&tree->root);
+  const auto* node = static_cast<const WidgetNode*>(tree->begin);
+  size_t nodes = 0;
+  for (; node != nullptr && node != end && nodes < tree->size;
+       node = nextWidgetNode(node), ++nodes) {
+    if (node->widget != nullptr) {
+      visit(node->widget);
+    }
+  }
+  return {nodes, tree->size};
+}
+
+// ---- the properties of a widget -------------------------------------------------------------
+
+// The Value of the property `name` of `widget`, or null when there is no widget or no
+// table entry to ask. The plugin answers every path, one the widget lacks included:
+// then with one shared Value whose type is undefined.
+const ml::Value* widgetProperty(const ml::Api& api, const void* widget, const char* name);
+
+// True when the property is a float, or a float array of exactly `count` floats. Only
+// then is anything written to `out`.
+bool widgetFloats(const ml::Api& api, const void* widget, const char* name, float* out,
+                  size_t count);
+
+// True when the property is a text. `text` then holds a copy of it, read through
+// dataPtr and never past the byte count the Value names.
+bool widgetText(const ml::Api& api, const void* widget, const char* name, std::string* text);
+
+// ---- one line per widget --------------------------------------------------------------------
+
+// One line for a widget that has a text, the labels: the text, its bounds and its text
+// size. Empty for a widget without a text, and for no widget, so that a dump can skip
+// it. What cannot be read is written as ? rather than guessed.
+std::string describeTextWidget(const ml::Api& api, const void* widget);
+
+// One line for a widget that has a param, the toggles and every other control: the
+// param, its bounds and its size. Empty for a widget without a param.
+std::string describeParamWidget(const ml::Api& api, const void* widget);
+
+// ---- the probe ------------------------------------------------------------------------------
+
+// Reads AALTO2MOD_UI_PROBE. Called once, from the load constructor, like the flags of
+// the oscillator probe.
+void readUiProbeFlag();
+
+// True when AALTO2MOD_UI_PROBE was set when readUiProbeFlag last ran.
+bool uiProbeEnabled();
+
+// The probe. Always writes two lines to `log`: the section rectangle, and the floats of
+// the view that the stock widgets are made from — the bounds and the size of a toggle,
+// the size and the offset of a label. With the UI probe on it also writes one line per
+// widget with a text in the collection at *(view + 8) + 0x218 and one per widget with a
+// param in the one at + 0x210, each collection followed by a count: how many of its
+// widgets were written, how many nodes were walked and how many the tree claims.
+void logOscPanelGeometry(const ml::Api& api, const void* view, const void* rect,
+                         const LogSink& log);
+
+}  // namespace aalto2mod
+
+// The osc-ui hook entry, called from aalto2mod_stub_osc_ui with the view and the
+// rectangle of the oscillator section, where makeOscWidgets returns. It may allocate
+// and log: it runs on the GUI thread, once per plugin instance.
+extern "C" void onOscWidgets(void* view, const void* lev);

@@ -66,14 +66,16 @@ inline constexpr uint32_t kSiteAfterCore = 0x17a66c;  // mov w9, #0
 inline constexpr uint32_t kWordAfterCore = 0x52800009;
 inline constexpr uint32_t kReturnAfterCore = 0x17a670;
 
-// The epilogue of ml::Collection<ml::Widget>::add_unique<SVGImage, …> (0x6bd94), which
-// AaltoSynthView::makeOscWidgets() calls three times: 0x69c64, 0x69dc4 and 0x69f2c.
-// x19 and x20 are that function's own values here, not the caller's. makeOscWidgets
-// keeps its view in x19 and its lev in x20; both are saved at [sp + 0xb8] and
-// [sp + 0xb0] until the instruction at kReturnOscUi restores them.
-inline constexpr uint32_t kSiteOscUi = 0x6be58;  // ldp x29, x30, [sp, #0xc0]
-inline constexpr uint32_t kWordOscUi = 0xa94c7bfd;
-inline constexpr uint32_t kReturnOscUi = 0x6be5c;
+// The stack-protector load at the single normal exit of AaltoSynthView::makeOscWidgets
+// (0x689a4–0x6bd94): every widget of the oscillator panel has been built and the
+// temporaries of the function have been destroyed. x19 is the view and x20 points to
+// the 24-byte ml::Rect of the section; makeOscWidgets sets both in its prologue
+// (0x689e8, 0x689ec) and never reassigns them. No branch in the slice leads into
+// 0x6b7dc–0x6b824: what follows the return point compares the canary, then restores
+// the frame and returns (0x6b7e0–0x6b824).
+inline constexpr uint32_t kSiteOscUi = 0x6b7dc;  // ldur x8, [x29, #-0xa8]
+inline constexpr uint32_t kWordOscUi = 0xf85583a8;
+inline constexpr uint32_t kReturnOscUi = 0x6b7e0;
 
 // ---- Plugin functions, called by absolute address --------------------------------------------
 // Never call these directly. They are reached through one table of function pointers,
@@ -130,6 +132,43 @@ inline constexpr uint32_t kPropertyTreeSize = 88;  // one Tree<ml::Value>
 // A Tree is its own root node: a std::map, then the value.
 inline constexpr uint32_t kTreeMapSize = 24;
 
+// ml::Rect is 24 bytes: a vptr, then x, y, w and h. The constructor stores the four
+// floats with one stp at +8 (0x1d99f0); makeOscWidgets reads them back with
+// `ldur q0, [x20, #8]` (0x6aaf8) and `ldr s0, [x20, #0x14]` (0x6ab5c). A section
+// rectangle is in grid cells.
+inline constexpr uint32_t kRectSize = 24;
+inline constexpr uint32_t kRectXOffset = 8;
+inline constexpr uint32_t kRectYOffset = 0xc;
+inline constexpr uint32_t kRectWOffset = 0x10;
+inline constexpr uint32_t kRectHOffset = 0x14;
+
+// ---- Collection<ml::Widget>: its tree and nodes ----------------------------------------------
+
+// A collection is one word, the Tree* — null until something is added to it, which
+// add_unique checks before doing anything (0x58a8c, 0x58a90).
+
+// A Tree is 32 bytes: the first node in key order at +0, the end node at +8, the node
+// count at +0x10 and the value at +0x18. The end node is the second word itself: its
+// address is tree + 8, the root's parent, and its own word is the root. The count goes
+// up by one with every insert (0x81bb0).
+inline constexpr uint32_t kTreeBytes = 0x20;
+inline constexpr uint32_t kTreeBeginOffset = 0;
+inline constexpr uint32_t kTreeEndNodeOffset = 8;
+inline constexpr uint32_t kTreeSizeOffset = 0x10;
+inline constexpr uint32_t kTreeValueOffset = 0x18;
+
+// A node is 72 bytes (operator new(0x48), 0x81c14): its std::map links — left, right,
+// parent — and colour byte at +0x18 (__tree_balance_after_insert, 0x33a44), then the key
+// at +0x20 and, at +0x28, the Tree of the rest of the widget's name, whose value is the
+// widget's unique_ptr. The plugin's own loops read the widget at node + 0x40 (0x5011c).
+inline constexpr uint32_t kNodeBytes = 0x48;
+inline constexpr uint32_t kNodeLeftOffset = 0;
+inline constexpr uint32_t kNodeRightOffset = 8;
+inline constexpr uint32_t kNodeParentOffset = 0x10;
+inline constexpr uint32_t kNodeKeyOffset = 0x20;
+inline constexpr uint32_t kNodeChildTreeOffset = 0x28;  // a Tree, so its value is at +0x40
+inline constexpr uint32_t kNodeValueOffset = 0x40;
+
 // ---- AaltoSynth and its voices --------------------------------------------------------------
 
 inline constexpr uint32_t kSynthParamStore = 0x28;  // AaltoSynth -> its ParameterStore
@@ -173,13 +212,30 @@ inline constexpr uint32_t kProcessVoiceOscFromX19 = 0x160;  // the oscillator is
 
 // ---- AaltoSynthView -------------------------------------------------------------------------
 
-// *(view + kCollectionViewOffset) is the object that holds the widget collections.
+// *(view + kCollectionViewOffset) is the object that holds the widget collections:
+// makeOscWidgets loads it at 0x68b44 and addControlLabel at 0x594f0.
 inline constexpr uint32_t kCollectionViewOffset = 8;
-// ... + kCollectionOffset is the Collection<ml::Widget> that stock toggles are added
-// to. The panel's SVG images are collected separately, 8 bytes further on at + 0x218.
+// ... + kCollectionOffset is the Collection<ml::Widget> the controls with a parameter
+// go to. The seven stock add_unique<ToggleButton, …> call sites all load it into x0:
+// 0x5bfd0, 0x5e7fc, 0x5ea40, 0x5f32c, 0x65c58, 0x67c04 and 0x67e28.
 inline constexpr uint32_t kCollectionOffset = 0x210;
-inline constexpr uint32_t kWidgetPropertyTreeOffset = 8;  // a widget -> its PropertyTree
-inline constexpr uint32_t kViewCellW = 0x1020;  // float: width of one grid cell
-inline constexpr uint32_t kViewCellH = 0x1024;  // float: height of one grid cell
+// ... + kLabelCollectionOffset is the one addControlLabel adds its TextLabels to
+// (0x59698) and makeOscWidgets its three SVG images (0x69c50).
+inline constexpr uint32_t kLabelCollectionOffset = 0x218;
+// A widget's PropertyTree, constructed at widget + 8 (0x58acc).
+inline constexpr uint32_t kWidgetPropertyTreeOffset = 8;
+
+// The three floats every stock toggle is made from (makeInputWidgets, 0x5bed0–0x5bf18):
+// the width and the height of its bounds rectangle, and its `size`. All three are in
+// grid cells. The first two are not the size of a grid cell: the call sites store them
+// as the bounds' width and height unchanged (0x5bf0c, 0x5bf10), which measures as
+// 0.46 and 0.424 for every stock toggle (docs/ui-geometry.md).
+inline constexpr uint32_t kViewToggleBoundsW = 0x1020;  // float
+inline constexpr uint32_t kViewToggleBoundsH = 0x1024;  // float
+inline constexpr uint32_t kViewToggleSize = 0x1028;     // float: `size` of a stock toggle
+// The size of a label made by addControlLabel, and what is added to its position
+// (0x5955c, 0x59564): its bounds are {pos + offset - size / 2, size}.
+inline constexpr uint32_t kViewLabelSize = 0xe98;    // two floats: width, height
+inline constexpr uint32_t kViewLabelOffset = 0xeb0;  // two floats: x, y
 
 }  // namespace aalto2mod::b203

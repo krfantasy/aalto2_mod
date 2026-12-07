@@ -165,3 +165,40 @@ _aalto2mod_stub_core_timbre:
     adrp    x16, _g_aalto2mod_core_timbre_resume@PAGE
     ldr     x16, [x16, _g_aalto2mod_core_timbre_resume@PAGEOFF]
     br      x16
+
+// The osc-ui hook stub. installHook replaces the word at kSiteOscUi (0x6b7dc,
+// `ldur x8, [x29, #-0xa8]`, the stack-protector load at the single normal exit of
+// AaltoSynthView::makeOscWidgets) with a branch to a cave veneer, and the veneer jumps
+// here. It runs once per plugin instance, when the editor is first built and every
+// stock widget of the oscillator panel exists. That is the GUI thread: the C entry may
+// allocate and log.
+//
+// Register state at this site:
+// - x19 is the view and x20 points to the 24-byte ml::Rect of the section, in cells.
+//   makeOscWidgets sets both in its prologue (0x689e8, 0x689ec) and never reassigns
+//   them. Both are callee-saved, so the C entry leaves them alone, as it does x29, the
+//   frame pointer the displaced load reads through.
+// - At the resume point (0x6b7e0) the stock code writes x9 before it reads it, sets
+//   the flags with its own cmp before its one branch, and reads no vector register. The
+//   only register it needs is x8, which the displaced load supplies, and sp, which the
+//   push below and its pop leave where it was.
+// - x30 holds the return address of the call at 0x6b7d8, and nothing reads it again:
+//   the epilogue reloads it from [sp + 0x90] (0x6b7fc) before its ret, so the bl below
+//   may clobber it. It is saved and restored all the same: the resume point then sees
+//   exactly the stock register state, and the stub depends on no reading of the
+//   epilogue.
+    .align 2
+    .globl _aalto2mod_stub_osc_ui
+_aalto2mod_stub_osc_ui:
+    // One 16-byte push, so sp stays 16-byte aligned for the C entry.
+    str     x30, [sp, #-16]!
+    mov     x0, x19                  // the view
+    mov     x1, x20                  // the ml::Rect of the oscillator section
+    bl      _onOscWidgets
+    ldr     x30, [sp], #16
+    // The displaced instruction: the stack canary the code after us compares.
+    ldur    x8, [x29, #-0xa8]
+    // Resume at kReturnOscUi (0x6b7e0).
+    adrp    x16, _g_aalto2mod_osc_ui_resume@PAGE
+    ldr     x16, [x16, _g_aalto2mod_osc_ui_resume@PAGEOFF]
+    br      x16
