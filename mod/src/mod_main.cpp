@@ -41,6 +41,12 @@ aalto2mod::Cave g_cave{0};
 // later tasks install only when paramsHookInstalled() is true.
 bool g_paramsInstalled = false;
 
+// Installs the hooks, in the order that keeps every partial set safe: the parameters
+// without the routes, or the FM gate without AM and timbre, leave the plugin running
+// as the vendor's does, or with less than the mod adds. See onLoad below for when it
+// runs.
+void installHooks();
+
 }  // namespace
 
 namespace aalto2mod {
@@ -53,9 +59,9 @@ bool paramsHookInstalled() {
 
 }  // namespace aalto2mod
 
-// Runs when the dylib is loaded. A patched bundle therefore installs its hooks as
-// soon as it is opened by any host, before the first plugin instance is built.
-__attribute__((constructor)) void onLoad() {
+namespace {
+
+void installHooks() {
   aalto2mod::logLine("aalto2mod loaded into pid " + std::to_string(::getpid()));
 
   const uintptr_t base = aalto2mod::pluginImageBase();
@@ -64,6 +70,16 @@ __attribute__((constructor)) void onLoad() {
     return;
   }
   g_cave.next = base + aalto2mod::b203::kCaveAddr;
+
+  // The cave holds no code yet, so this is where to find out whether the two protection
+  // changes a hook needs can be made at all. A failure here costs nothing, and it would
+  // be the same failure on a site page, where it would leave code that cannot be
+  // executed. The probe's own line above says which change failed and how.
+  if (!aalto2mod::protectionChangesWork(g_cave.next)) {
+    aalto2mod::logLine("skip params, voice, after-core, timbre and osc-ui: nothing is installed");
+    return;
+  }
+
   g_aalto2mod_params_resume = base + aalto2mod::b203::kReturnParams;
 
   const aalto2mod::HookSpec spec{base + aalto2mod::b203::kSiteParams,
@@ -124,5 +140,28 @@ __attribute__((constructor)) void onLoad() {
                                     "osc-ui"};
     const bool oscUiInstalled = aalto2mod::installHook(oscUi, g_cave);
     aalto2mod::logLine(oscUiInstalled ? "installed osc-ui" : "skip osc-ui");
+  }
+}
+
+}  // namespace
+
+// Runs when the dylib is loaded. A patched bundle therefore installs its hooks as
+// soon as it is opened by any host, before the first plugin instance is built.
+//
+// Nothing that installHooks throws gets out of here. An exception loose in a load
+// constructor ends in std::terminate, inside the host's own load of the plugin; the
+// hooks installed before it are a safe partial set, and the plugin runs without the
+// others. The handler cannot throw either: building its line allocates, and that is
+// caught too.
+__attribute__((constructor)) void onLoad() {
+  try {
+    installHooks();
+  } catch (...) {
+    try {
+      aalto2mod::logLine("onLoad: stopped by an exception. The hooks installed before it "
+                         "stay; the others are missing and the plugin runs without them.");
+    } catch (...) {
+      // Nothing more can be said. Dropping the line beats terminating the host.
+    }
   }
 }

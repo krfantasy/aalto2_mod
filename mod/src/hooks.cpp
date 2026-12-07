@@ -108,6 +108,23 @@ uint32_t encodeBranch(uintptr_t from, uintptr_t to) {
   return 0x14000000u | (static_cast<uint32_t>(delta / 4) & 0x3ffffffu);
 }
 
+bool protectionChangesWork(uintptr_t address) {
+  const mach_vm_address_t page = pageOf(address);
+  kern_return_t kr = makeWritable(page);
+  if (kr != KERN_SUCCESS) {
+    logLine("the page protection cannot be changed: cannot make the page writable, kr " +
+            std::to_string(kr));
+    return false;
+  }
+  kr = makeExecutable(page);
+  if (kr != KERN_SUCCESS) {
+    logLine("the page protection cannot be changed: cannot make the page executable again, kr " +
+            std::to_string(kr));
+    return false;
+  }
+  return true;
+}
+
 bool installHook(const HookSpec& spec, Cave& cave) {
   volatile uint32_t* const site = reinterpret_cast<volatile uint32_t*>(spec.site);
   volatile uint32_t* const veneer = reinterpret_cast<volatile uint32_t*>(cave.next);
@@ -120,7 +137,12 @@ bool installHook(const HookSpec& spec, Cave& cave) {
     return false;
   }
 
-  // 2. Writable private copies of the two pages, one call when they share a page. The
+  // 2. The branch word, before any page is touched. Encoding it can throw, and a
+  //    throw after a page was made writable would leave that page writable, with
+  //    nothing said.
+  const uint32_t branch = encodeBranch(spec.site, cave.next);
+
+  // 3. Writable private copies of the two pages, one call when they share a page. The
   //    veneer page is made writable first and the site page last, so that if any later
   //    step fails, the site page is the one still writable and the original word can
   //    be written back.
@@ -131,7 +153,7 @@ bool installHook(const HookSpec& spec, Cave& cave) {
   if (!samePage) {
     kr = makeWritable(veneerPage);
     if (kr != KERN_SUCCESS) {
-      logLine("installHook " + std::string(spec.name) +
+      logLine(std::string("installHook ") + spec.name +
               ": cannot make the veneer page writable, kr " + std::to_string(kr));
       return false;
     }
@@ -139,15 +161,23 @@ bool installHook(const HookSpec& spec, Cave& cave) {
   kr = makeWritable(sitePage);
   if (kr != KERN_SUCCESS) {
     if (!samePage) {
-      makeExecutable(veneerPage);  // undo what was done, best effort
+      // Undo what was done, and say how that went: a veneer page left writable holds
+      // code that cannot run.
+      const kern_return_t undone = makeExecutable(veneerPage);
+      logLine(std::string("installHook ") + spec.name +
+              ": cannot make the site page writable, kr " + std::to_string(kr) +
+              (undone == KERN_SUCCESS
+                   ? "; the veneer page is read-execute again"
+                   : "; and the veneer page could not be made executable again, kr " +
+                         std::to_string(undone) + ": the code on it cannot run"));
+    } else {
+      logLine(std::string("installHook ") + spec.name +
+              ": cannot make the site page writable, kr " + std::to_string(kr));
     }
-    logLine("installHook " + std::string(spec.name) +
-            ": cannot make the site page writable, kr " + std::to_string(kr));
     return false;
   }
 
-  // 3. Write the veneer and the branch, then flush the instruction cache over both.
-  const uint32_t branch = encodeBranch(spec.site, cave.next);
+  // 4. Write the veneer and the branch, then flush the instruction cache over both.
   veneer[0] = kLdrX16Literal8;
   veneer[1] = kBrX16;
   *reinterpret_cast<volatile uint64_t*>(veneer + 2) =
@@ -156,14 +186,26 @@ bool installHook(const HookSpec& spec, Cave& cave) {
   sys_icache_invalidate(veneerMemory, kVeneerBytes);
   sys_icache_invalidate(siteMemory, kBranchBytes);
 
-  // 4. Restore read-execute. On a restore failure the page that failed is still
-  //    writable (the site page is restored last), so the original word goes back.
+  // 5. Restore read-execute. The site page is restored last, so when a restore fails
+  //    the site page is the one still writable and the original word can be written
+  //    back into it. It is made executable again whatever failed: code around the site
+  //    has to keep running, whether or not the veneer could be made executable.
   const auto restoreFailed = [&](const char* which, kern_return_t code) {
     *site = spec.expectedWord;
     sys_icache_invalidate(siteMemory, kBranchBytes);
-    logLine(std::string("installHook ") + spec.name + ": cannot restore the " + which +
-            " page to read-execute, kr " + std::to_string(code) +
-            "; site word written back");
+    std::string line = std::string("installHook ") + spec.name + ": cannot restore the " +
+                       which + " page to read-execute, kr " + std::to_string(code) +
+                       "; site word written back";
+    const kern_return_t siteAgain = makeExecutable(sitePage);
+    if (siteAgain == KERN_SUCCESS) {
+      line += ", site page read-execute again";
+    } else {
+      // Nothing more can be done for this page: the host will fault on the first
+      // instruction it fetches from it.
+      line += "; the site page could not be made executable again either, kr " +
+              std::to_string(siteAgain) + ": the code on it cannot run";
+    }
+    logLine(line);
   };
   if (!samePage) {
     kr = makeExecutable(veneerPage);
@@ -178,7 +220,7 @@ bool installHook(const HookSpec& spec, Cave& cave) {
     return false;
   }
 
-  // 5. Only a fully installed hook consumes a veneer slot.
+  // 6. Only a fully installed hook consumes a veneer slot.
   cave.next += kVeneerBytes;
   return true;
 }

@@ -33,8 +33,27 @@ uint32_t encodeBranch(uintptr_t from, uintptr_t to);
 // match spec.expectedWord, nothing is touched, "skip <name>" is logged and false is
 // returned. cave.next advances only after a successful install.
 //
+// A protection call that fails makes it return false, with a log line naming the call
+// and the kernel's error, and leaves what it can of the pages as it found them: the
+// site word goes back, and the site page is made executable again. Only when the
+// kernel refuses that last change does a page stay as it should not be, and the log
+// says so.
+//
 // Runs at library load only, never on the audio thread, so it may log.
 bool installHook(const HookSpec& spec, Cave& cave);
+
+// True when the two protection changes a hook needs can be made on the page that holds
+// `address`: writable, and executable again afterwards. Tries them there and leaves the
+// page as it was; nothing is written. False, with a log line naming the failing change
+// and its kernel error, when either fails.
+//
+// The load constructor runs this on the code cave before the first hook is installed,
+// and installs none when it fails. The cave holds no code, so a failure there costs
+// nothing; it would be the same failure on a site page, where it would leave code that
+// cannot be executed.
+//
+// Runs at library load only, never on the audio thread, so it may log.
+bool protectionChangesWork(uintptr_t address);
 
 // The load address of the plugin's arm64 image in this process, or 0 when the plugin
 // is not loaded. The image is recognized by its LC_UUID (b203::kArm64Uuid); when
