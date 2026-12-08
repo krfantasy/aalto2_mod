@@ -12,7 +12,7 @@
 #include <string>
 #include <unistd.h>
 
-// The stubs of the five hooks and the resume addresses they load, C linkage so
+// The stubs of the six hooks and the resume addresses they load, C linkage so
 // the assembly references the plain names. mod_main.cpp fills each global in
 // before its hook is installed: the plugin's load address is random per run and
 // must not be baked into the stubs as movz/movk immediates.
@@ -21,11 +21,13 @@ uint64_t g_aalto2mod_params_resume = 0;
 uint64_t g_aalto2mod_voice_resume = 0;
 uint64_t g_aalto2mod_after_core_resume = 0;
 uint64_t g_aalto2mod_core_timbre_resume = 0;
+uint64_t g_aalto2mod_timbre_meter_resume = 0;
 uint64_t g_aalto2mod_osc_ui_resume = 0;
 void aalto2mod_stub_ctor();
 void aalto2mod_stub_voice();
 void aalto2mod_stub_after_core();
 void aalto2mod_stub_core_timbre();
+void aalto2mod_stub_timbre_meter();
 void aalto2mod_stub_osc_ui();
 }
 
@@ -38,13 +40,14 @@ aalto2mod::Cave g_cave{0};
 
 // The params hook is the foundation of the mod: without it the three parameters do
 // not exist and running the stock constructor is the safe state. The hooks of the
-// routes and of the panel install only when paramsHookInstalled() is true.
+// routes, of the timbre dial's display and of the panel install only when
+// paramsHookInstalled() is true.
 bool g_paramsInstalled = false;
 
 // Installs the hooks, in the order that keeps every partial set safe: the parameters
-// without the routes, or the FM gate without AM and timbre, leave the plugin running
-// as the vendor's does, or with less than the mod adds. onLoad below runs it and lets
-// nothing it throws out.
+// without the routes, the FM gate without AM and timbre, or the timbre route without
+// its display, leave the plugin running as the vendor's does, or with less than the
+// mod adds. onLoad below runs it and lets nothing it throws out.
 void installHooks() {
   aalto2mod::logLine("aalto2mod loaded into pid " + std::to_string(::getpid()));
 
@@ -61,7 +64,8 @@ void installHooks() {
   // executed. The probe's own log line, written just before this one, says which
   // change failed and how.
   if (!aalto2mod::protectionChangesWork(g_cave.next)) {
-    aalto2mod::logLine("skip params, voice, after-core, timbre and osc-ui: nothing is installed");
+    aalto2mod::logLine(
+        "skip params, voice, after-core, timbre, timbre-meter and osc-ui: nothing is installed");
     return;
   }
 
@@ -117,6 +121,16 @@ void installHooks() {
                                          "timbre"};
     const bool timbreInstalled = aalto2mod::installHook(coreTimbre, g_cave);
     aalto2mod::logLine(timbreInstalled ? "installed timbre" : "skip timbre");
+
+    // The display of the timbre route. It stores the pair the core-timbre hook measures,
+    // and without that hook no pair is ever waiting, so the two may be installed in
+    // either order and each on its own.
+    g_aalto2mod_timbre_meter_resume = base + aalto2mod::b203::kReturnTimbreMeter;
+    const aalto2mod::HookSpec timbreMeter{
+        base + aalto2mod::b203::kSiteTimbreMeter, aalto2mod::b203::kWordTimbreMeter,
+        reinterpret_cast<const void*>(&aalto2mod_stub_timbre_meter), "timbre-meter"};
+    const bool meterInstalled = aalto2mod::installHook(timbreMeter, g_cave);
+    aalto2mod::logLine(meterInstalled ? "installed timbre-meter" : "skip timbre-meter");
 
     g_aalto2mod_osc_ui_resume = base + aalto2mod::b203::kReturnOscUi;
     const aalto2mod::HookSpec oscUi{base + aalto2mod::b203::kSiteOscUi,

@@ -45,6 +45,12 @@ struct OscState {
   float fm, am, timbreMod, index;  // the owner's knob values, refreshed every block
   Smoother amSmoother;             // the AM crossfade factor, carried from core call to core call
   Smoother tmSmoother;             // the timbre route's crossfade factor, likewise
+  // The timbre route's meter: the least and the greatest value the route left in the
+  // timbre over one oscillator invocation, both of its core calls counted, from the
+  // first core call in which the route ran until the timbre-meter hook took the pair.
+  // tmMeterValid says whether a pair is waiting.
+  float tmMeterMin, tmMeterMax;
+  bool tmMeterValid;
   // The block the oscillator is called with while its FM gate is closed (gatedInput
   // below): its input block with the index row at zero. One per oscillator, so voices
   // gated on parallel threads never write into the same block.
@@ -96,7 +102,7 @@ static_assert(std::is_trivially_copyable_v<OscTable>);
 // No allocation, no lock.
 OscState& stateForAt(OscTable& table, const void* osc, uint64_t now, uint64_t staleTicks);
 
-// The entry of `osc` in `table`, or nullptr when it has none. For the two hooks that
+// The entry of `osc` in `table`, or nullptr when it has none. For the three hooks that
 // run after the voice hook of the same oscillator invocation, which has just refreshed
 // the entry. A lookup changes nothing: it moves no stamp, so it cannot keep an entry
 // from going stale, and it never claims.
@@ -130,7 +136,7 @@ inline OscState& stateFor(const void* osc) {
                     g_staleTicks.load(std::memory_order_relaxed));
 }
 
-// The two later hooks' way to the entry of `osc`: the entry, or nullptr when the
+// The later hooks' way to the entry of `osc`: the entry, or nullptr when the
 // oscillator has none. Without an entry they write nothing.
 inline OscState* lookupState(const void* osc) {
   return lookupState(g_oscTable, osc);
@@ -219,13 +225,33 @@ void afterCore(float* carrier, const float* in7, const float* mod, const void* f
 // thread.
 void timbreMod(float* timbreArg, const float* mod, const void* osc);
 
+// The timbre-meter hook body. Called from aalto2mod_stub_timbre_meter at the end of
+// the oscillator stage of AaltoSynth::processVoice, after the plugin's own modulation
+// meter has stored the timbre knob's pair. `osc` is the oscillator the stage ran for
+// (x19 + 0x160) and `voiceX19` is x19, the voice at + b203::kVoiceX19Offset.
+//
+// The plugin meters the timbre row as the knob and the patch left it, before the route
+// adds the modulator inside the oscillator, so its dial does not show the route. The
+// FM'd pitch is not metered that way: the oscillator returns the pitch as modulated,
+// and processVoice meters that row. This hook gives the timbre the same. When the route
+// ran in this invocation, the pair timbreMod measured is stored over the plugin's own,
+// and the plugin's publisher and the timbre dial's drawing take it from there.
+//
+// The pair belongs to its invocation alone. The hook takes it whether or not it stores
+// it, so nothing of one oscillator invocation shows in the next. It stores only when
+// the plugin's pass ran in this call, which the voice's editor byte says: with the
+// editor closed the meters stand as the plugin leaves them. The hook finds its entry
+// with lookupState, never claims, and writes nothing while the oscillator has none or
+// no pair is waiting. Audio thread: no allocation, no lock, no log, no throw.
+void timbreMeter(const void* osc, void* voiceX19);
+
 // ---- How the hook stubs use this --------------------------------------------------------------
 
 // No stub uses an assembly fast path. Each one saves the registers that are live at
 // its site and calls C++: the voice hook claims the oscillator's entry with stateFor,
-// and the two hooks after it look it up with lookupState and read or write it. A stub
-// that needs the oscillator passes it itself: x19 + 0x160 at the voice site, x22 at
-// the after-core site, x21 at the core-timbre site.
+// and the three hooks after it look it up with lookupState and read or write it. A stub
+// that needs the oscillator passes it itself: x19 + 0x160 at the voice site and at the
+// timbre-meter site, x22 at the after-core site, x21 at the core-timbre site.
 // The FM gate has no site of its own: it rides on the voice hook (gatedInput).
 
 }  // namespace aalto2mod

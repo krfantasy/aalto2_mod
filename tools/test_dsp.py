@@ -174,10 +174,11 @@ class RenderTestCase(unittest.TestCase):
         """A render of the modded bundle with the mod's log on.
 
         The log proves the hooks were live: the gate is the voice hook's work, the
-        AM route is the after-core hook's and the timbre route the core-timbre hook's,
-        and a hook that did not install ("skip voice", "skip after-core", "skip
-        timbre": a word mismatch or a protection failure) renders bit-identical too,
-        so the sound alone could not tell.
+        AM route is the after-core hook's, the timbre route the core-timbre hook's and
+        its display the timbre-meter hook's, and a hook that did not install ("skip
+        voice", "skip after-core", "skip timbre", "skip timbre-meter": a word mismatch
+        or a protection failure) renders bit-identical too, so the sound alone could
+        not tell.
         """
         log = self.tmp(f"{Path(name).stem}.log")
         wav = h.render(h.modded(), self.tmp(name), "--seconds", SECONDS, *flags,
@@ -330,9 +331,10 @@ class TimbreRouteTests(RenderTestCase):
     SWEEP_AUDIBLE = 0.05
 
     def render_timbre(self, name: str, *flags: str) -> Path:
-        """A modded render of A3 with the voice and the core-timbre hook proven live."""
+        """A modded render of A3 with the voice and the core-timbre hook proven live, and
+        the timbre-meter hook that shows the route on the timbre dial."""
         return self.render_modded(name, "--note", NOTE_A3, *flags,
-                                  hooks=("voice", "timbre"))
+                                  hooks=("voice", "timbre", "timbre-meter"))
 
     def test_timbre_mod_on_with_index_zero_is_bit_identical_to_pristine(self):
         # Timbre on, with the mod index knob at its default of zero: the route has no

@@ -48,7 +48,8 @@ bool claim(OscState& slot, const void* expected, const void* osc) {
       expected, osc, std::memory_order_acq_rel, std::memory_order_acquire);
 }
 
-// A new owner starts from zero: no depth behind it, and its routes faded out.
+// A new owner starts from zero: no depth behind it, its routes faded out, and no
+// timbre meter waiting: the pair in the slot belongs to the oscillator that had it.
 void resetValues(OscState& slot) {
   slot.fm = 0.f;
   slot.am = 0.f;
@@ -56,6 +57,9 @@ void resetValues(OscState& slot) {
   slot.index = 0.f;
   slot.amSmoother.y = 0.f;
   slot.tmSmoother.y = 0.f;
+  slot.tmMeterMin = 0.f;
+  slot.tmMeterMax = 0.f;
+  slot.tmMeterValid = false;
 }
 
 // One whole claim of `slot` for `osc`: true when the slot is `osc`'s, stamped with

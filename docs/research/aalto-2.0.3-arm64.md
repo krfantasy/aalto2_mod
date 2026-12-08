@@ -47,6 +47,7 @@ displaced instruction, which is that same word, and continues at "Return to".
 | voice | `0x27c14` | `0x91058260` | `add x0, x19, #0x160` | `0x27c20` | `AaltoSynth::processVoice(int, Voice const&, …)` |
 | core-timbre | `0x17674c` | `0x290032ad` | `stp w13, w12, [x21]` | `0x176750` | `aalto::AaltoOscillator::processCore` |
 | after-core | `0x17a66c` | `0x52800009` | `mov w9, #0` | `0x17a670` | `aalto::AaltoOscillator::operator()` |
+| timbre-meter | `0x2866c` | `0x9132a108` | `add x8, x8, #0xca8` | `0x28670` | `AaltoSynth::processVoice(int, Voice const&, …)` |
 | osc-ui | `0x6b7dc` | `0xf85583a8` | `ldur x8, [x29, #-0xa8]` | `0x6b7e0` | `AaltoSynthView::makeOscWidgets(ml::Rect)` |
 
 Every return point is four bytes past its site, but the voice hook's. The two stock
@@ -56,13 +57,14 @@ the oscillator is to read, the stub moves it into `x1`, and the stub resumes at 
 The osc-ui site is the stack-protector load at the single normal exit of
 `makeOscWidgets`; see "The osc-ui site" below.
 
-There are five hook sites. The site `0x17665c` in `AaltoOscillator::processCore`, first
+There are six hook sites. The site `0x17665c` in `AaltoOscillator::processCore`, first
 taken for the FM gate, is not one: the gate is the voice hook's work, which has the
 oscillator called with a copy of its input block in which the index row is zero
 (`gatedInput` in `mod/src/osc_state.cpp`). (Corrected on 2026-12-08: this table listed
 that site as a sixth hook. The same day the gate stopped zeroing the index row in the
 plugin's own block, which it had done until then: "The modulation meter" below says
-why.)
+why.) The timbre-meter site was added the same day: it stands after the oscillator
+stage of `processVoice`, and "The modulation display" below says what it is for.
 
 ## Plugin functions called by absolute address
 
@@ -199,9 +201,19 @@ Calling convention, as it matters for the mod:
   | `0x27c24` | `ldr q0, [sp, #0x1040]` |
 
 - The carrier comes back in the buffer at `sp + 0x1040`, which is what `x8` is set to.
-- The call is skipped when `w24` is zero (`tbz w24, #0, 0x27d08` at `0x27c08`).
+- The call is skipped when `w24` is zero (`tbz w24, #0, 0x27d08` at `0x27c08`). `w24` is
+  the `AudioContext*` argument, kept in the callee-saved `x24` (`mov x24, x5` at
+  `0x22234`).
+- `x19` is the voice at `+ 0x350` from `0x2227c` on, and `x22` the `AaltoSynth*` from
+  `0x22240` on: neither is written again before the epilogue.
+- The oscillator returns three rows of 64 floats through `x8`, which processVoice copies
+  to `sp + 0x1040`, `sp + 0x1140` and `sp + 0x1240` (`0x27c24`–`0x27d04`): the carrier,
+  the modulator, and the carrier's frequency as modulated. See "The modulation display".
 - After the call the 8-row input is read a second time, for the modulation meter; see
-  "The modulation meter" below.
+  "The modulation meter" and "The modulation display" below.
+- The timbre-meter site, `0x2866c`, comes after that stage and the gate's multiply. Every
+  call of the function passes through it once: no branch leads into the oscillator stage
+  from outside it, over the site, or to `0x28668`–`0x28670`.
 
 **`AaltoSynthView`.**
 
@@ -227,6 +239,8 @@ written:
 - after-core, `0x17a670`: none besides the displaced `w9`.
 - core-timbre, `0x176750`: `x1`, `x4`, `x8`, plus `w12` and `w13` before the displaced
   store. No vector register.
+- timbre-meter, `0x28670`: `x8`, which the displaced add reads. No vector register: the
+  first ones the stock code reads after the site are loaded, at `0x28670`.
 - voice, `0x27c20`: `x8`, and `x0` and `x1` are the call's arguments. `x30` is dead there:
   processVoice saved its return address in its prologue, and the `bl` at `0x27c20` sets
   it afresh.
@@ -339,6 +353,84 @@ the oscillator called with a copy (`gatedInput` in `mod/src/osc_state.cpp`). The
 oscillator cannot tell the two apart: it reads the block it is called with once, at the
 top of its call, and writes nothing to it ("Structures").
 
+## The modulation display
+
+How a dial of the plugin shows what moves its knob, read on the thin slice and measured
+in the harness on 2026-12-08. It is one mechanism for every dial, and the mod feeds one
+more signal into it: the timbre route.
+
+**The meters of a voice.** While the editor is open, `AaltoSynth::processVoice` stores
+the least and the greatest value of each modulated control signal in the voice: two rows
+of 73 floats, one slot per entry of the plugin's table of modulatable parameters. Both
+rows are addressed from `x19`, which the function keeps at the voice `+ 0x350` (`0x2227c`):
+the least at `x19 + 0x4404 + 4 · index`, the greatest at `x19 + 0x4528 + 4 · index`. From
+the voice's start that is `+ 0x4754` and `+ 0x4878`: the two bases are not to be mixed.
+
+- The table is at `0x458650`, in `__DATA_CONST,__const`: 73 entries of 32 bytes, each an
+  index, the parameter's name, the name of its meter, and how many voices its dial
+  draws. `osc/noise` … `osc/waveshape` are entries 34 to 41, `osc/timbre` 38,
+  `osc/pitch` 39; `osc/carrier_out` is 68. The dial of most knobs draws 8 voices, of the
+  output levels 1, of the sequencer values none.
+- The pass (`0x27d28`–`0x28264`) meters the oscillator's input rows as processVoice laid
+  them out: row 0 noise, row 1 ratio, row 2 offset (multiplied by the sample rate), row
+  3 index, row 4 timbre and row 7 waveshape. The timbre pair goes to `x19 + 0x449c` and
+  `x19 + 0x45c0`: `str d26, [x19, #0x4498]` at `0x28174` holds the index row's least
+  and the timbre row's, and `str s27, [x19, x9]` with `x9 = 0x45c0` at `0x2817c` the
+  timbre row's greatest.
+- The guard is the voice's copy of the synthesizer's byte at `+ 0x1fc`: `ldrb w8, [x20,
+  x28]` at `0x27d14`, with `x20` the voice's start, loaded from `[sp + 0xa00]` (`0x247fc`),
+  and `x28` = `0x499c` (`0x260e4`). So the byte is at the voice's start `+ 0x499c`, which
+  is `x19 + 0x464c`, and the pass is skipped while its bit 0 is clear.
+- Measured in the pristine plugin under the debugger: with the timbre knob at 0.6 its
+  pair reads 0.6 … 0.6, at 0.25 it reads 0.25 … 0.25.
+
+**The pitch is metered as modulated.** `AaltoOscillator::operator()` returns three rows
+through `x8`: the carrier, the modulator, and at `+ 0x200` the carrier's frequency in
+cycles per sample with the FM in it (`0x17a7fc`–`0x17a934`). processVoice copies them to
+`sp + 0x1040`, `+ 0x1140` and `+ 0x1240`, and meters the third on its own (`0x2835c`–
+`0x28494`): each sample clamped to `0x3727c5ac` … 0.5, one cycle in 100,000 samples and
+half the sample rate, the least and the greatest then multiplied by the sample rate,
+which is the float at `[x27 + 0x220]`. The pair is stored at `x19 + 0x44a0` and `x19 +
+0x45c4`. So the pitch dial is drawn in hertz. Measured: 220 … 220 with the index knob at
+zero, the row a constant 0.00458333; with the knob at half the row swings from −0.0203
+to −0.00845 in the block read, and the pair is 0.48 … 0.48, both ends on the floor of
+the clamp because the modulation took the frequency below zero for the whole block.
+
+**The publisher.** After its voices, `AaltoSynth::processBlock` walks the table
+(`0x1ffc8`–`0x203e0`). For an entry whose dial draws voices it gathers the pair of each
+active voice from the same base, `synth + 0x350` and `0x4660` a voice (`0x1f71c`,
+`0x20258`–`0x2026c`), and while the editor is open it stores the array
+through the `ml::SignalProcessor::PublishedSignal` named after the entry's meter,
+`osc/timbre/meter` among them.
+
+**The dial.** `AaltoSynthView::setupWidgets` (`0x73324`) gives every dial whose
+parameter the table marks the properties `signal_name_2`, `<param>/meter`, and
+`scope_voices` (`0x74648`–`0x74768` and `0x74a90`–`0x74bf0`; `AaltoSynth::
+paramScopeVoices` at `0x6044` reads the table). `Dial::setupParams` (`0xdd8f8`) keeps
+the name as a `Symbol` at dial `+ 0xaf0`. `Dial::processPublishedSignal` (`0xe0490`)
+takes a message of that name and appends its pairs to one ring per voice, and `Dial::draw`
+(`0xe1c3c`) draws them through `drawScopeTrace` (`0xe1214`) once a message has come in:
+each pair as an arc on the dial between its least and its greatest, one ring per voice.
+The timbre dial is wired like the pitch dial, so it shows whatever is in its pair.
+
+**The timbre-meter hook.** The timbre route adds the modulator inside the oscillator, to
+the timbre as the oscillator resampled it, and the pass meters the row as it was before
+that. So the stock pair is the knob's position, and the dial does not move with the
+route. The hook stores the route's own pair over it:
+
+- The core-timbre hook folds each of its blocks, as it leaves it, into the oscillator's
+  entry: the least and the greatest of the 64 samples, widened by each block of the
+  invocation (`foldTimbreMeter` in `mod/src/core_hooks.cpp`).
+- The timbre-meter hook, at `0x2866c`, stores that pair into the voice's timbre meter
+  through `x19` (`timbreMeter` in the same file). It does so when a pair is waiting and
+  the voice's editor byte is set, as the plugin's pass did for the pair it replaces.
+- The pair is spent by that hook, stored or not. It belongs to one oscillator invocation:
+  no stale pair can be shown in the next, in which the route may not run.
+- Nothing else is the mod's. The publisher and the dial are the plugin's own, and the
+  plugin's input block is not written ("The modulation meter").
+
+The constants are in `mod/src/aalto_build.hpp` ("The modulation meter of a voice").
+
 ## How the values were checked
 
 Checked against the binary named above on 2026-12-06, all read-only:
@@ -440,6 +532,53 @@ measured in the harness under the debugger:
   in two builds: commit `2655738`, whose gate zeroed the row in the plugin's block, and
   the one with the copy. With FM on all 84 are equal. With FM off exactly two differ,
   the index row's: 0 in the first build and the knob's value in the second.
+
+Re-checked the same day for the modulation display, read-only, on the thin slice:
+
+- The word at `0x2866c` and the two around it; that no branch in the slice targets
+  `0x28668`–`0x28670`, leads into the oscillator stage of `processVoice` from outside it,
+  or jumps over the site; and that the first register the stock code reads after the site
+  is `x8`, through the displaced add, the next vector registers being loaded at `0x28670`.
+- That `x19` and `x22` are written once each in `processVoice`, at `0x2227c` and
+  `0x22240`; that the pass's guard reads its byte from the voice's start, `[sp + 0xa00]`
+  loaded at `0x247fc`, plus `0x499c` (`0x260e4`); and where the pass stores the timbre
+  pair (`0x28174`, `0x2817c`).
+- The table at `0x458650`: its 73 entries, their names, meter names and voice counts.
+- The three output rows of the oscillator (`0x17a6e0`–`0x17a934`) and the pitch meter
+  (`0x2835c`–`0x28494`).
+- The publisher (`0x1ffc8`–`0x203e0`), `AaltoSynthView::setupWidgets` where it gives a
+  dial its `signal_name_2`, `AaltoSynth::paramScopeVoices`, `Dial::setupParams`,
+  `Dial::processPublishedSignal`, and the call of `Dial::drawScopeTrace` in `Dial::draw`
+  (`0xe42f8`–`0xe4374`), with its condition: a message has come in, and the dial draws
+  voices.
+
+Measured the same day under the debugger, with the synthesizer's byte at `+ 0x1fc` set to
+1 in a scratch render and the pairs read at the end of the oscillator stage, from `x19`:
+
+- The pristine plugin: the pitch pair 220 … 220 with the index knob at zero, and 0.48 …
+  0.48 with the knob at half and at full. The timbre pair 0.6 … 0.6 with its knob at 0.6,
+  and 0.25 … 0.25 at 0.25.
+- The build of the morning, with FM off, timbre on and the index knob at half: the timbre
+  pair still 0.25 … 0.25.
+- The build with the timbre-meter hook, FM off and timbre on, the pair of one block per
+  eight hits:
+
+  | Index knob | Timbre knob | Three blocks in a row |
+  |---|---|---|
+  | half | 0.25 | 0.0031 … 0.1141, 0.0975 … 0.4713, 0.2879 … 0.4969 |
+  | full | 0.5 | 0.0062 … 0.2281, 0.1949 … 0.9425, 0.5759 … 0.9938 |
+  | at 0.3, FM on too | 0.4 | 0.2519 … 0.3184, 0.3085 … 0.5328 |
+
+  With timbre off, and with timbre on and the index knob at zero, the pair is the knob's
+  position again, 0.5 … 0.5. The other meters read as in the pristine plugin.
+
+- The sound with the hook and without it: a second dylib built from the same sources with
+  the hook's expected word changed, so that it is refused, in a bundle of its own. 73
+  renders through each, compared bit for bit: every combination of the three toggles at
+  three index settings and two timbre knobs, each toggle switched in a held note both
+  ways at three instants, 44.1 and 96 kHz, blocks of 32 and 128, two other notes. All 73
+  are identical. The same for six renders with the editor byte set under the debugger,
+  so that the store ran in each block.
 
 ## Hosting facts (Task 4, the offline harness)
 

@@ -191,6 +191,49 @@ _aalto2mod_stub_core_timbre:
     ldr     x16, [x16, _g_aalto2mod_core_timbre_resume@PAGEOFF]
     br      x16
 
+// The timbre-meter hook stub. installHook replaces the word at kSiteTimbreMeter
+// (0x2866c, `add x8, x8, #0xca8`) with a branch to a cave veneer, and the veneer jumps
+// here. The site is in AaltoSynth::processVoice after its oscillator stage: the carrier
+// is gated, the plugin's modulation meter has stored every pair it stores in this call,
+// and the stock code is loading a table of constants for the gate that follows:
+//     28668  adrp x8, 0x2d2000
+//     2866c  add  x8, x8, #0xca8       the site
+//     28670  ldp  q0, q1, [x8, #0x40]
+// Every call of the function passes through the site once, be the oscillator called or
+// skipped and the editor open or closed, and no branch leads into the stage or over it:
+// the C entry tells the cases apart.
+//
+// Register state at the site:
+// - x19 is the voice at + 0x350 and x22 the AaltoSynth*, both from the prologue (0x2227c,
+//   0x22240) and not written again before the epilogue. Both are callee-saved, so the C
+//   call leaves them alone. The oscillator is x19 + 0x160, as at the voice site.
+// - x8 holds the adrp's result, which the displaced add needs: it is saved below and
+//   restored. No vector register is live across the site: the first the stock code reads
+//   are loaded at 0x28670, and the low halves of v8…v15 the C call keeps.
+// - x30 is dead: processVoice saved its return address in its prologue, reloads it before
+//   its ret, and calls on at 0x286ac before anything could read it. It is saved and
+//   restored all the same, which also keeps sp 16-byte aligned for the C call.
+// - The flags are not live either: the first conditional select after the site (0x286c8)
+//   follows its own cmp.
+//
+// The second argument is x19 itself. From it the C entry finds the voice's editor byte
+// and its timbre meter, and it may store one pair of floats there, nothing else.
+    .align 2
+    .globl _aalto2mod_stub_timbre_meter
+_aalto2mod_stub_timbre_meter:
+    // One 16-byte push, so sp stays 16-byte aligned for the C call.
+    stp     x8, x30, [sp, #-16]!
+    add     x0, x19, #0x160         // the oscillator
+    mov     x1, x19                 // the voice at + 0x350
+    bl      _aalto2mod_timbre_meter
+    ldp     x8, x30, [sp], #16
+    // The displaced instruction.
+    add     x8, x8, #0xca8
+    // Resume at kReturnTimbreMeter (0x28670).
+    adrp    x16, _g_aalto2mod_timbre_meter_resume@PAGE
+    ldr     x16, [x16, _g_aalto2mod_timbre_meter_resume@PAGEOFF]
+    br      x16
+
 // The osc-ui hook stub. installHook replaces the word at kSiteOscUi (0x6b7dc,
 // `ldur x8, [x29, #-0xa8]`, the stack-protector load at the single normal exit of
 // AaltoSynthView::makeOscWidgets) with a branch to a cave veneer, and the veneer jumps

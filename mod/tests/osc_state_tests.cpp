@@ -67,7 +67,7 @@ TEST(refreshOscState_reads_the_four_paths_from_the_store) {
   alignas(16) unsigned char synthBytes[aalto2mod::b203::kSynthParamStore + 16] = {};
   const void* const synth = synthBytes;
   const void* const osc = synthBytes + aalto2mod::b203::kSynthParamStore + 8;
-  aalto2mod::OscState st{osc, 0, -1.f, -1.f, -1.f, -1.f, {0.f}, {0.f}, {}};
+  aalto2mod::OscState st{osc, 0, -1.f, -1.f, -1.f, -1.f, {0.f}, {0.f}, 0.f, 0.f, false, {}};
 
   aalto2mod::refreshOscState(api, st, synth);
 
@@ -106,7 +106,8 @@ const void* oscillator(size_t i) {
 // owner starts from.
 bool isReset(const OscState& entry) {
   return entry.fm == 0.f && entry.am == 0.f && entry.timbreMod == 0.f && entry.index == 0.f &&
-         entry.amSmoother.y == 0.f && entry.tmSmoother.y == 0.f;
+         entry.amSmoother.y == 0.f && entry.tmSmoother.y == 0.f && entry.tmMeterMin == 0.f &&
+         entry.tmMeterMax == 0.f && !entry.tmMeterValid;
 }
 
 // Gives every value of the entry a number of its own, so that a reset shows on each.
@@ -117,12 +118,16 @@ void writeValues(OscState& entry) {
   entry.index = 4.f;
   entry.amSmoother.y = 0.25f;
   entry.tmSmoother.y = 0.5f;
+  entry.tmMeterMin = 5.f;
+  entry.tmMeterMax = 6.f;
+  entry.tmMeterValid = true;
 }
 
 // Whether the entry still holds what writeValues wrote into it.
 bool keepsValues(const OscState& entry) {
   return entry.fm == 1.f && entry.am == 2.f && entry.timbreMod == 3.f && entry.index == 4.f &&
-         entry.amSmoother.y == 0.25f && entry.tmSmoother.y == 0.5f;
+         entry.amSmoother.y == 0.25f && entry.tmSmoother.y == 0.5f && entry.tmMeterMin == 5.f &&
+         entry.tmMeterMax == 6.f && entry.tmMeterValid;
 }
 
 }  // namespace
@@ -373,7 +378,7 @@ const int kOsc = 0;  // an address for the entry's owner; the gate never looks a
 // An entry at the full index knob, `fm` as given and the other two toggles on: the
 // case where the gate has something to do, and where it must leave everything alone.
 aalto2mod::OscState stateWithFm(float fm) {
-  return aalto2mod::OscState{&kOsc, 0, fm, 1.f, 1.f, aalto2mod::kIndexFullScale, {0.f}, {0.f}, {}};
+  return aalto2mod::OscState{&kOsc, 0, fm, 1.f, 1.f, aalto2mod::kIndexFullScale, {0.f}, {0.f}, 0.f, 0.f, false, {}};
 }
 
 constexpr float kZeros[kFloatsPerRow] = {};  // +0.0, bit for bit
@@ -406,7 +411,7 @@ TEST(fmGateCloses_only_when_fm_is_off) {
     for (float timbreMod : {0.f, 0.5f, 1.f}) {
       for (float index : {0.f, 5.5f, aalto2mod::kIndexFullScale}) {
         const auto state = [&](float fm) {
-          return aalto2mod::OscState{&kOsc, 0, fm, am, timbreMod, index, {0.f}, {0.f}, {}};
+          return aalto2mod::OscState{&kOsc, 0, fm, am, timbreMod, index, {0.f}, {0.f}, 0.f, 0.f, false, {}};
         };
         CHECK(aalto2mod::fmGateCloses(state(0.f)));
         CHECK(aalto2mod::fmGateCloses(state(0.49f)));
@@ -902,4 +907,379 @@ TEST(timbreMod_leaves_the_timbre_alone_while_the_oscillator_has_no_entry) {
   st.index = aalto2mod::kIndexFullScale;
   aalto2mod::timbreMod(timbre, mod, routed);
   CHECK(firstDifference(timbre, before, kFloatsPerRow) < kFloatsPerRow);
+}
+
+// ---- The timbre-meter hook -------------------------------------------------------------------
+
+namespace {
+
+constexpr float kFull = aalto2mod::kIndexFullScale;
+
+// Where the plugin keeps the timbre meter, from its own instructions and not from the
+// mod's constants, so that a wrong constant shows here:
+// - processVoice's x19 is the voice at + 0x350 (`add x19, x20, #0x350` at 0x2227c, x20
+//   being the voice's start);
+// - its pass stores the timbre pair from x19: 0x4498 in `str d26, [x19, #0x4498]` at
+//   0x28174 is the index row's least and the timbre row's follows, and 0x45c0 is the
+//   `x9` of `str s27, [x19, x9]` at 0x2817c;
+// - the byte that guards the pass is at the voice's start + 0x499c: the prologue
+//   stores it there (`strb w8, [x20, x9]` at 0x22258, x9 = 0x499c) and the pass reads
+//   it there (`ldrb w8, [x20, x28]` at 0x27d14, x28 = 0x499c).
+constexpr size_t kStockX19 = 0x350;             // into the voice
+constexpr size_t kStockTimbreLeast = 0x449c;    // from x19
+constexpr size_t kStockTimbreGreatest = 0x45c0;  // from x19
+constexpr size_t kStockEditorByte = 0x499c;     // from the voice's start
+
+// A voice as the timbre-meter hook is given it: its kStockX19 bytes, then the place x19
+// points at, and after it the meter rows and the editor byte.
+constexpr size_t kVoiceBytes = kStockEditorByte + 16;
+
+// Every byte its own, so that a write anywhere in the voice shows. On top of that the
+// timbre pair as the plugin's own pass leaves it, the knob's `position` twice, and the
+// editor byte: whether that pass ran in this call.
+void fillVoice(unsigned char* voice, float position, bool editorVisible) {
+  for (size_t i = 0; i < kVoiceBytes; ++i) {
+    voice[i] = static_cast<unsigned char>(i * 5 + 1);
+  }
+  std::memcpy(voice + kStockX19 + kStockTimbreLeast, &position, sizeof position);
+  std::memcpy(voice + kStockX19 + kStockTimbreGreatest, &position, sizeof position);
+  voice[kStockEditorByte] = editorVisible ? 1 : 0;
+}
+
+// The voice's x19.
+unsigned char* x19Of(unsigned char* voice) {
+  return voice + kStockX19;
+}
+
+float floatIn(const unsigned char* voice, size_t offset) {
+  float value;
+  std::memcpy(&value, voice + offset, sizeof value);
+  return value;
+}
+
+// The least and the greatest sample of a block.
+void extremesOf(const float* block, float& least, float& greatest) {
+  least = block[0];
+  greatest = block[0];
+  for (size_t i = 1; i < kFloatsPerRow; ++i) {
+    if (block[i] < least) {
+      least = block[i];
+    }
+    if (block[i] > greatest) {
+      greatest = block[i];
+    }
+  }
+}
+
+// Two modulators, one on each side of zero: with the timbre knob at 0.5 and the index
+// knob full, the low one takes the route's output below the knob and the high one above.
+float modLow(size_t i) {
+  return -1.f + static_cast<float>(i) / 256.f;
+}
+
+float modHigh(size_t i) {
+  return 0.75f + static_cast<float>(i) / 256.f;
+}
+
+// One core call of the timbre route for `osc`, as its hook sees it: the entry's toggle
+// at `toggle` and its index knob at `index` (what refreshOscState would have read into
+// it), the timbre buffer filled with the knob's `knob`, and one of the two modulators.
+void coreCall(const void* osc, aalto2mod::OscState& st, float toggle, float index, float knob,
+              bool high, float* timbre) {
+  st.timbreMod = toggle;
+  st.index = index;
+  float mod[kFloatsPerRow];
+  for (size_t i = 0; i < kFloatsPerRow; ++i) {
+    timbre[i] = knob;
+    mod[i] = high ? modHigh(i) : modLow(i);
+  }
+  aalto2mod::timbreMod(timbre, mod, osc);
+}
+
+}  // namespace
+
+TEST(the_timbre_meter_lies_where_the_plugin_stores_it) {
+  // Aalto 2 build 2.0.3, arm64 slice. The constants the mod stores the pair with are
+  // the places its own instructions name (the literals above), each from the base that
+  // instruction uses.
+  namespace b = aalto2mod::b203;
+  CHECK_EQ(b::kVoiceX19Offset, kStockX19);
+  // Both meter rows are from x19, as `str d26, [x19, #0x4498]` is.
+  CHECK_EQ(b::kVoiceMeterTimbreLeastFromX19, kStockTimbreLeast);
+  CHECK_EQ(b::kVoiceMeterTimbreGreatestFromX19, kStockTimbreGreatest);
+  // The editor byte is from the voice's start, as `strb` and `ldrb` are.
+  CHECK_EQ(b::kVoiceEditorVisible, kStockEditorByte);
+  // Two rows as long as the plugin's table of modulatable parameters, 73 entries of
+  // four bytes, timbre the 39th of them.
+  CHECK_EQ(b::kVoiceMeterCount, 73u);
+  CHECK_EQ(b::kVoiceMeterGreatestFromX19 - b::kVoiceMeterLeastFromX19, 73u * 4u);
+  CHECK_EQ(b::kVoiceMeterTimbreLeastFromX19 - b::kVoiceMeterLeastFromX19, 38u * 4u);
+  CHECK_EQ(b::kVoiceMeterTimbreGreatestFromX19 - b::kVoiceMeterGreatestFromX19, 38u * 4u);
+}
+
+// The timbre route measures itself as it runs: each core call folds its block, as the
+// core is about to read it, into the entry's timbre meter. The entry is claimed here
+// first, as the voice hook claims it, and the route runs for the same oscillator.
+TEST(timbreMod_measures_the_route_over_the_whole_invocation) {
+  static unsigned char oscStorage[16] = {};  // an address no test before used
+  const void* const osc = oscStorage;
+  aalto2mod::OscState& st = aalto2mod::stateFor(osc);
+  CHECK_EQ(st.osc, osc);
+  CHECK(!st.tmMeterValid);
+
+  alignas(16) float timbre[kFloatsPerRow];
+
+  // ---- The route off, and nothing to fade out: no block is measured --------------------
+  coreCall(osc, st, 0.f, kFull, 0.5f, false, timbre);
+  CHECK(!st.tmMeterValid);
+  // ---- On, the knob at zero: the same, bit for bit as far as the route goes ------------
+  coreCall(osc, st, 1.f, 0.f, 0.5f, false, timbre);
+  CHECK(!st.tmMeterValid);
+
+  // ---- On, the knob full, the sweep rising from zero: the first block the route wrote is
+  // the meter, as the core reads it ---------------------------------------------------------
+  coreCall(osc, st, 1.f, kFull, 0.5f, false, timbre);
+  float least;
+  float greatest;
+  extremesOf(timbre, least, greatest);
+  CHECK(st.tmMeterValid);
+  CHECK_EQ(st.tmMeterMin, least);
+  CHECK_EQ(st.tmMeterMax, greatest);
+  // Below the knob, as the modulator is.
+  CHECK(greatest < 0.5f);
+
+  // The hook with the route's pair is the one to take it. A voice with the editor closed
+  // is enough here: the pair is taken and stored nowhere.
+  alignas(16) unsigned char closed[kVoiceBytes];
+  fillVoice(closed, 0.5f, false);
+  void* const closedX19 = x19Of(closed);
+  const auto takePair = [&] {
+    aalto2mod::timbreMeter(osc, closedX19);
+    CHECK(!st.tmMeterValid);
+  };
+  takePair();
+
+  // ---- The sweep at its full size. One invocation, two core calls: the modulator below
+  // zero, then above. The second block widens the meter on its own side and leaves the
+  // other side to the first ---------------------------------------------------------------
+  for (int i = 0; i < 256; ++i) {
+    coreCall(osc, st, 1.f, kFull, 0.5f, false, timbre);
+  }
+  takePair();
+
+  coreCall(osc, st, 1.f, kFull, 0.5f, false, timbre);
+  float lowLeast;
+  float lowGreatest;
+  extremesOf(timbre, lowLeast, lowGreatest);
+  CHECK(lowGreatest < 0.5f);
+  CHECK_EQ(st.tmMeterMin, lowLeast);
+  CHECK_EQ(st.tmMeterMax, lowGreatest);
+
+  coreCall(osc, st, 1.f, kFull, 0.5f, true, timbre);
+  float highLeast;
+  float highGreatest;
+  extremesOf(timbre, highLeast, highGreatest);
+  CHECK(highLeast > 0.5f);
+  CHECK_EQ(st.tmMeterMin, lowLeast);
+  CHECK_EQ(st.tmMeterMax, highGreatest);
+
+  // ---- A later block inside the meter's range, the knob at half depth: nothing shrinks --
+  coreCall(osc, st, 1.f, kFull / 2, 0.5f, false, timbre);
+  extremesOf(timbre, least, greatest);
+  CHECK(least > lowLeast);
+  CHECK(greatest < highGreatest);
+  CHECK_EQ(st.tmMeterMin, lowLeast);
+  CHECK_EQ(st.tmMeterMax, highGreatest);
+
+  // ---- One that runs into the clamp, the timbre knob at 0.75: the meter gives at that side
+  coreCall(osc, st, 1.f, kFull, 0.75f, true, timbre);
+  extremesOf(timbre, least, greatest);
+  CHECK_EQ(greatest, 1.f);
+  CHECK_EQ(st.tmMeterMin, lowLeast);
+  CHECK_EQ(st.tmMeterMax, 1.f);
+
+  // ---- The hook takes the pair, and with it the invocation is over: the next one measures
+  // afresh, and a call in which the route does not run measures nothing ----------------------
+  takePair();
+  st.tmSmoother.y = 0.f;
+  coreCall(osc, st, 0.f, kFull, 0.5f, false, timbre);
+  CHECK(!st.tmMeterValid);
+  coreCall(osc, st, 1.f, kFull, 0.5f, false, timbre);
+  extremesOf(timbre, least, greatest);
+  CHECK_EQ(st.tmMeterMin, least);
+  CHECK_EQ(st.tmMeterMax, greatest);
+  // The clamp of the invocation before is left behind with its pair.
+  CHECK(greatest < 1.f);
+}
+
+// The timbre-meter hook stores what the route measured over the pair the plugin's own
+// pass stored, and touches nothing else in the voice.
+TEST(timbreMeter_stores_the_routes_pair_over_the_plugins) {
+  static unsigned char oscStorage[16] = {};  // an address no test before used
+  const void* const osc = oscStorage;
+  aalto2mod::OscState& st = aalto2mod::stateFor(osc);
+
+  // The voice as the meter pass leaves it in this call: the knob at 0.5, and the editor
+  // byte set as the prologue copies it while the editor is open.
+  alignas(16) unsigned char voice[kVoiceBytes];
+  fillVoice(voice, 0.5f, true);
+  void* const x19 = x19Of(voice);
+
+  alignas(16) float timbre[kFloatsPerRow];
+  // The sweep settled: an invocation's two core calls, below the knob, then above.
+  for (int i = 0; i < 256; ++i) {
+    coreCall(osc, st, 1.f, kFull, 0.5f, false, timbre);
+  }
+  coreCall(osc, st, 1.f, kFull, 0.5f, true, timbre);
+  aalto2mod::timbreMeter(osc, x19);  // that invocation is over
+  fillVoice(voice, 0.5f, true);      // the pass of the call that follows
+  CHECK(!st.tmMeterValid);
+
+  coreCall(osc, st, 1.f, kFull, 0.5f, false, timbre);
+  float lowLeast;
+  float lowGreatest;
+  extremesOf(timbre, lowLeast, lowGreatest);
+  coreCall(osc, st, 1.f, kFull, 0.5f, true, timbre);
+  float highLeast;
+  float highGreatest;
+  extremesOf(timbre, highLeast, highGreatest);
+
+  aalto2mod::timbreMeter(osc, x19);
+
+  // The meter is the route's swing over the invocation, each side of where the knob
+  // stands, in place of the knob's position.
+  CHECK(lowLeast < 0.5f);
+  CHECK(highGreatest > 0.5f);
+  CHECK_EQ(floatIn(voice, kStockX19 + kStockTimbreLeast), lowLeast);
+  CHECK_EQ(floatIn(voice, kStockX19 + kStockTimbreGreatest), highGreatest);
+  // The pair is taken, and nothing else in the voice was touched.
+  CHECK(!st.tmMeterValid);
+  alignas(16) unsigned char expected[kVoiceBytes];
+  fillVoice(expected, 0.5f, true);
+  std::memcpy(expected + kStockX19 + kStockTimbreLeast, &lowLeast, sizeof lowLeast);
+  std::memcpy(expected + kStockX19 + kStockTimbreGreatest, &highGreatest, sizeof highGreatest);
+  CHECK_EQ(std::memcmp(voice, expected, kVoiceBytes), 0);
+}
+
+TEST(timbreMeter_stores_an_invocations_pair_once) {
+  // The pass of the next call stores the knob's pair again. With the route idle in that
+  // call, nothing is to replace it: the pair of the invocation before is spent.
+  static unsigned char oscStorage[16] = {};  // an address no test before used
+  const void* const osc = oscStorage;
+  aalto2mod::OscState& st = aalto2mod::stateFor(osc);
+
+  alignas(16) unsigned char voice[kVoiceBytes];
+  alignas(16) unsigned char expected[kVoiceBytes];
+  void* const x19 = x19Of(voice);
+  alignas(16) unsigned char closed[kVoiceBytes];
+  fillVoice(closed, 0.5f, false);  // takes a pair and stores it nowhere
+  void* const closedX19 = x19Of(closed);
+  alignas(16) float timbre[kFloatsPerRow];
+
+  // The sweep settled, and the invocation that settled it over.
+  for (int i = 0; i < 256; ++i) {
+    coreCall(osc, st, 1.f, kFull, 0.5f, false, timbre);
+  }
+  aalto2mod::timbreMeter(osc, closedX19);
+  CHECK(!st.tmMeterValid);
+
+  // An invocation with the route on, and its pair stored.
+  coreCall(osc, st, 1.f, kFull, 0.5f, false, timbre);
+  float least;
+  float greatest;
+  extremesOf(timbre, least, greatest);
+  fillVoice(voice, 0.5f, true);
+  aalto2mod::timbreMeter(osc, x19);
+  CHECK_EQ(floatIn(voice, kStockX19 + kStockTimbreLeast), least);
+  CHECK_EQ(floatIn(voice, kStockX19 + kStockTimbreGreatest), greatest);
+
+  // The next call: the same buffers, the route switched off in it and its fade over,
+  // the editor still open.
+  st.timbreMod = 0.f;
+  st.tmSmoother.y = 0.f;
+  coreCall(osc, st, 0.f, kFull, 0.5f, true, timbre);
+  CHECK(!st.tmMeterValid);
+  fillVoice(voice, 0.5f, true);
+  fillVoice(expected, 0.5f, true);
+  aalto2mod::timbreMeter(osc, x19);
+  CHECK_EQ(std::memcmp(voice, expected, kVoiceBytes), 0);
+}
+
+TEST(timbreMeter_leaves_the_meters_as_the_plugin_left_them_while_the_editor_is_closed) {
+  // The plugin's pass does not run with the editor closed, and this hook's store does not
+  // either: the route may run in that call, the voice stays as it is.
+  static unsigned char oscStorage[16] = {};  // an address no test before used
+  const void* const osc = oscStorage;
+  aalto2mod::OscState& st = aalto2mod::stateFor(osc);
+
+  alignas(16) unsigned char voice[kVoiceBytes];
+  alignas(16) unsigned char expected[kVoiceBytes];
+  void* const x19 = x19Of(voice);
+  alignas(16) float timbre[kFloatsPerRow];
+
+  fillVoice(voice, 0.5f, false);
+  fillVoice(expected, 0.5f, false);
+  coreCall(osc, st, 1.f, kFull, 0.5f, false, timbre);
+  CHECK(st.tmMeterValid);
+  aalto2mod::timbreMeter(osc, x19);
+  CHECK_EQ(std::memcmp(voice, expected, kVoiceBytes), 0);
+  // The pair is taken all the same: it belongs to that invocation, and is not to show in
+  // a later one.
+  CHECK(!st.tmMeterValid);
+
+  // The editor opens. A call in which the route is idle has nothing to store ...
+  voice[kStockEditorByte] = 1;
+  expected[kStockEditorByte] = 1;
+  st.tmSmoother.y = 0.f;  // the fade of the call before is over
+  coreCall(osc, st, 1.f, 0.f, 0.5f, false, timbre);
+  CHECK(!st.tmMeterValid);
+  aalto2mod::timbreMeter(osc, x19);
+  CHECK_EQ(std::memcmp(voice, expected, kVoiceBytes), 0);
+
+  // ... and one in which it runs stores: the closed editor above was refused for its
+  // byte, and for nothing else.
+  coreCall(osc, st, 1.f, kFull, 0.5f, false, timbre);
+  aalto2mod::timbreMeter(osc, x19);
+  CHECK(std::memcmp(voice, expected, kVoiceBytes) != 0);
+  float least;
+  float greatest;
+  extremesOf(timbre, least, greatest);
+  CHECK_EQ(floatIn(voice, kStockX19 + kStockTimbreLeast), least);
+  CHECK_EQ(floatIn(voice, kStockX19 + kStockTimbreGreatest), greatest);
+}
+
+TEST(timbreMeter_leaves_the_voice_alone_while_no_pair_is_waiting) {
+  // No entry, the all-fresh overflow: nothing is claimed, nothing is written.
+  static unsigned char noEntry[16] = {};  // an address no test before claimed
+  const void* const osc = noEntry;
+  CHECK_EQ(aalto2mod::lookupState(osc), nullptr);
+
+  alignas(16) unsigned char voice[kVoiceBytes];
+  alignas(16) unsigned char expected[kVoiceBytes];
+  void* const x19 = x19Of(voice);
+  alignas(16) float timbre[kFloatsPerRow];
+  fillVoice(voice, 0.5f, true);
+  fillVoice(expected, 0.5f, true);
+
+  aalto2mod::timbreMeter(osc, x19);
+  CHECK_EQ(std::memcmp(voice, expected, kVoiceBytes), 0);
+  CHECK_EQ(aalto2mod::lookupState(osc), nullptr);
+
+  // An entry whose route did not run in the invocation: switched off, or on with the
+  // knob at zero. The voice stays as it is.
+  static unsigned char idle[16] = {};
+  aalto2mod::OscState& st = aalto2mod::stateFor(idle);
+  coreCall(idle, st, 0.f, kFull, 0.5f, false, timbre);
+  CHECK(!st.tmMeterValid);
+  aalto2mod::timbreMeter(idle, x19);
+  CHECK_EQ(std::memcmp(voice, expected, kVoiceBytes), 0);
+  coreCall(idle, st, 1.f, 0.f, 0.5f, true, timbre);
+  CHECK(!st.tmMeterValid);
+  aalto2mod::timbreMeter(idle, x19);
+  CHECK_EQ(std::memcmp(voice, expected, kVoiceBytes), 0);
+
+  // The same call does store for it once its route has run: these are the buffers.
+  coreCall(idle, st, 1.f, kFull, 0.5f, false, timbre);
+  aalto2mod::timbreMeter(idle, x19);
+  CHECK(std::memcmp(voice, expected, kVoiceBytes) != 0);
 }

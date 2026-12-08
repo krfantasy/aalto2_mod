@@ -60,6 +60,15 @@ inline constexpr uint32_t kSiteCoreTimbre = 0x17674c;  // stp w13, w12, [x21]
 inline constexpr uint32_t kWordCoreTimbre = 0x290032ad;
 inline constexpr uint32_t kReturnCoreTimbre = 0x176750;
 
+// AaltoSynth::processVoice(): the oscillator stage is over and every meter of the
+// modulation display is stored. The stock code is loading a table of constants for the
+// gate stage, 0x28668 to 0x28670:
+//     adrp x8, 0x2d2000 / add x8, x8, #0xca8 / ldp q0, q1, [x8, #0x40]
+// x19 is the voice at + kVoiceX19Offset, as from the prologue on.
+inline constexpr uint32_t kSiteTimbreMeter = 0x2866c;  // add x8, x8, #0xca8
+inline constexpr uint32_t kWordTimbreMeter = 0x9132a108;
+inline constexpr uint32_t kReturnTimbreMeter = 0x28670;
+
 // AaltoOscillator::operator(): the instruction after the call to processCore.
 inline constexpr uint32_t kSiteAfterCore = 0x17a66c;  // mov w9, #0
 inline constexpr uint32_t kWordAfterCore = 0x52800009;
@@ -224,6 +233,39 @@ inline constexpr uint32_t kProcessVoiceOscFromX19 = 0x160;  // the oscillator is
 // (0x177e58–0x17822c): it copies all eight rows into its own frame and writes nothing
 // back. A block handed to it in place of the plugin's own has to be 16 bytes aligned.
 inline constexpr uint32_t kOscInputAlign = 16;
+
+// ---- The modulation meter of a voice ---------------------------------------------------------
+//
+// While the editor is open, AaltoSynth::processVoice stores the least and the greatest
+// value of each modulated control signal in the voice: two rows of kVoiceMeterCount
+// floats, one slot per entry of the plugin's table of modulatable parameters (0x458650).
+// Both rows are addressed from x19, which the function keeps at the voice at +
+// kVoiceX19Offset (0x2227c): x19 + kVoiceMeterLeastFromX19 + 4 * index and x19 +
+// kVoiceMeterGreatestFromX19 + 4 * index. After its voices, processBlock sends the slots
+// of the parameters the table marks for it to the editor (0x1ffc8–0x203e0), from the
+// same base: synth + voiceIndex * 0x4660 + 0x350 (0x1f71c). Every dial draws its own
+// pair.
+//
+// The meter pass stores the timbre pair through x19: `str d26, [x19, #0x4498]` at
+// 0x28174, the index row's least beside the timbre row's, and `str s27, [x19, x9]` with
+// x9 = 0x45c0 at 0x2817c. Timbre, osc/timbre, is entry 38 of the table.
+
+inline constexpr uint32_t kVoiceX19Offset = 0x350;  // x19 is the voice at this offset
+inline constexpr uint32_t kVoiceMeterCount = 73;    // one slot per entry of the plugin's table
+inline constexpr uint32_t kVoiceMeterLeastFromX19 = 0x4404;
+inline constexpr uint32_t kVoiceMeterGreatestFromX19 = 0x4528;
+inline constexpr uint32_t kMeterIndexTimbre = 38;  // osc/timbre in the plugin's table
+inline constexpr uint32_t kVoiceMeterTimbreLeastFromX19 =
+    kVoiceMeterLeastFromX19 + 4 * kMeterIndexTimbre;  // 0x449c
+inline constexpr uint32_t kVoiceMeterTimbreGreatestFromX19 =
+    kVoiceMeterGreatestFromX19 + 4 * kMeterIndexTimbre;  // 0x45c0
+
+// The byte that says whether the pass ran in a call. Unlike the rows it is addressed
+// from the voice's start, x19 − kVoiceX19Offset: the prologue copies the synthesizer's
+// byte at + 0x1fc into the voice there (0x22244, `strb w8, [x20, x9]` with x9 = 0x499c
+// at 0x22258), and the pass is skipped while its bit 0 is clear (`ldrb w8, [x20, x28]`
+// with x28 = 0x499c at 0x27d14, 0x27d24).
+inline constexpr uint32_t kVoiceEditorVisible = 0x499c;  // from the voice's start
 
 // ---- AaltoSynthView -------------------------------------------------------------------------
 

@@ -29,6 +29,13 @@ timbre routes change nothing.
   With an envelope or an LFO patched into the knob, the needle sweeps across the dial as
   in the vendor's plugin, with FM off as with FM on. It shows what modulates the knob, so
   it sweeps with all three toggles off as well.
+- **The timbre dial shows the timbre route.** With `timbre` on, the dial's trail follows
+  the timbre as the modulator moves it, each voice on its own, the way the pitch dial
+  moves under FM. It is the plugin's own display: the mod feeds it the timbre the
+  oscillator is actually using, where the knob stands and what is patched into it plus
+  the modulator's swing, in place of the knob's position alone. With the route off the
+  dial shows what it shows in the vendor's plugin. Measured in the harness; not yet
+  looked at in Live.
 - **On the panel**: three small squares with the captions `am`, `timbre` and `fm`, from
   left to right, in the bottom row of the Complex Oscillator between the MODULATOR and
   CARRIER labels. The square is the control; clicking its caption does not toggle, as
@@ -166,7 +173,7 @@ holds for no other build.
 
 - The tooling accepts that build alone. It checks the whole binary's SHA-256 before it
   copies or patches anything, and the install and restore scripts refuse any other.
-- The dylib checks each of its five hook sites for the instruction word it expects and
+- The dylib checks each of its six hook sites for the instruction word it expects and
   skips a hook whose site holds another word. `/tmp/aalto2mod.log` then has a `skip …`
   line where an installed hook gives `installed …`.
 - A vendor update replaces the plugin with a build that all of this refuses. The mod
