@@ -63,11 +63,10 @@
 //
 // Audio thread: no allocation, no lock, no log, no throw.
 
-extern "C" void aalto2mod_after_core(float* carrier, const float* in7,
-                                     const float* mod, const void* frameSp,
-                                     const void* osc);
-extern "C" void aalto2mod_core_timbre(float* timbreArg, const float* mod,
-                                       const void* osc);
+extern "C" void aalto2mod_after_core(
+    float* carrier, const float* in7, const float* mod, const void* frameSp, const void* osc
+);
+extern "C" void aalto2mod_core_timbre(float* timbreArg, const float* mod, const void* osc);
 extern "C" void aalto2mod_timbre_meter(const void* osc, void* voiceX19);
 
 namespace aalto2mod {
@@ -78,111 +77,118 @@ namespace {
 // meter is the least and the greatest sample the route has left in this oscillator
 // invocation so far. A first block is the meter, a later one can only widen it. Every
 // sample of a block the route wrote is finite, 0…1: applyTimbreMod's clamp saw to each.
-void foldTimbreMeter(OscState& st, const float* timbre) {
-  float least = timbre[0];
-  float greatest = timbre[0];
-  for (int i = 1; i < kCoreBlockSamples; ++i) {
-    if (timbre[i] < least) {
-      least = timbre[i];
+void foldTimbreMeter(OscState& st, const float* timbre)
+{
+    float least = timbre[0];
+    float greatest = timbre[0];
+    for (int i = 1; i < kCoreBlockSamples; ++i) {
+        if (timbre[i] < least) {
+            least = timbre[i];
+        }
+        if (timbre[i] > greatest) {
+            greatest = timbre[i];
+        }
     }
-    if (timbre[i] > greatest) {
-      greatest = timbre[i];
+    if (st.tmMeterValid) {
+        if (st.tmMeterMin < least) {
+            least = st.tmMeterMin;
+        }
+        if (st.tmMeterMax > greatest) {
+            greatest = st.tmMeterMax;
+        }
     }
-  }
-  if (st.tmMeterValid) {
-    if (st.tmMeterMin < least) {
-      least = st.tmMeterMin;
+    st.tmMeterMin = least;
+    st.tmMeterMax = greatest;
+    st.tmMeterValid = true;
+}
+
+} // namespace
+
+void afterCore(
+    float* carrier, const float* in7, const float* mod, const void* frameSp, const void* osc
+)
+{
+    (void)in7; // the dump reads the sibling rows from frameSp's fixed offsets
+    OscState* const st = lookupState(osc);
+    if (st == nullptr) {
+        return;
     }
-    if (st.tmMeterMax > greatest) {
-      greatest = st.tmMeterMax;
+    if (probe::enabled()) {
+        probe::dumpCore(frameSp, carrier, mod, st->index);
     }
-  }
-  st.tmMeterMin = least;
-  st.tmMeterMax = greatest;
-  st.tmMeterValid = true;
+
+    const bool enabled = st->am >= 0.5f;
+    const float depth = depthFromIndex(st->index);
+    // The route runs while it is on with a depth to modulate at, and for as long as its
+    // crossfade is still fading back to dry: after the toggle went off, or the knob came
+    // down to zero. Any other time it would leave the carrier as it is, so it does.
+    const bool running = (enabled && depth > 0.f) || st->amSmoother.y != 0.f;
+    if (!running) {
+        return;
+    }
+    applyAm(carrier, mod, depth, enabled ? 1.f : 0.f, st->amSmoother);
 }
 
-}  // namespace
-
-void afterCore(float* carrier, const float* in7, const float* mod,
-               const void* frameSp, const void* osc) {
-  (void)in7;  // the dump reads the sibling rows from frameSp's fixed offsets
-  OscState* const st = lookupState(osc);
-  if (st == nullptr) {
-    return;
-  }
-  if (probe::enabled()) {
-    probe::dumpCore(frameSp, carrier, mod, st->index);
-  }
-
-  const bool enabled = st->am >= 0.5f;
-  const float depth = depthFromIndex(st->index);
-  // The route runs while it is on with a depth to modulate at, and for as long as its
-  // crossfade is still fading back to dry: after the toggle went off, or the knob came
-  // down to zero. Any other time it would leave the carrier as it is, so it does.
-  const bool running = (enabled && depth > 0.f) || st->amSmoother.y != 0.f;
-  if (!running) {
-    return;
-  }
-  applyAm(carrier, mod, depth, enabled ? 1.f : 0.f, st->amSmoother);
+void timbreMod(float* timbreArg, const float* mod, const void* osc)
+{
+    OscState* const st = lookupState(osc);
+    if (st == nullptr) {
+        return;
+    }
+    const bool enabled = st->timbreMod >= 0.5f;
+    const float depth = depthFromIndex(st->index);
+    // The route runs while it is on with a depth to modulate at, and for as long as its
+    // sweep is still fading back to the knob: after the toggle went off, or the knob came
+    // down to zero. Any other time it would leave the timbre as it is, so it does.
+    const bool running = (enabled && depth > 0.f) || st->tmSmoother.y != 0.f;
+    if (!running) {
+        return;
+    }
+    applyTimbreMod(timbreArg, mod, depth, enabled ? 1.f : 0.f, st->tmSmoother);
+    // The core is about to read this buffer. What it holds now is the fold amount as the
+    // route modulated it, and that is what the timbre dial is shown.
+    foldTimbreMeter(*st, timbreArg);
 }
 
-void timbreMod(float* timbreArg, const float* mod, const void* osc) {
-  OscState* const st = lookupState(osc);
-  if (st == nullptr) {
-    return;
-  }
-  const bool enabled = st->timbreMod >= 0.5f;
-  const float depth = depthFromIndex(st->index);
-  // The route runs while it is on with a depth to modulate at, and for as long as its
-  // sweep is still fading back to the knob: after the toggle went off, or the knob came
-  // down to zero. Any other time it would leave the timbre as it is, so it does.
-  const bool running = (enabled && depth > 0.f) || st->tmSmoother.y != 0.f;
-  if (!running) {
-    return;
-  }
-  applyTimbreMod(timbreArg, mod, depth, enabled ? 1.f : 0.f, st->tmSmoother);
-  // The core is about to read this buffer. What it holds now is the fold amount as the
-  // route modulated it, and that is what the timbre dial is shown.
-  foldTimbreMeter(*st, timbreArg);
+void timbreMeter(const void* osc, void* voiceX19)
+{
+    OscState* const st = lookupState(osc);
+    if (st == nullptr || !st->tmMeterValid) {
+        return;
+    }
+    // The pair is this invocation's alone. It is spent here, stored or not, so that none
+    // of it can show in the next invocation.
+    st->tmMeterValid = false;
+
+    // The meter rows are addressed from x19, as the plugin's own store of this pair is.
+    // The byte that says whether the plugin's pass ran in this call, as it did for that
+    // pair, is addressed from the voice's start, x19 − kVoiceX19Offset.
+    auto* const x19 = static_cast<unsigned char*>(voiceX19);
+    constexpr uint32_t editorByte = b203::kVoiceEditorVisible - b203::kVoiceX19Offset;
+    if ((x19[editorByte] & 1u) == 0) {
+        return; // the editor is closed: the plugin left its meters as they were
+    }
+    static_assert(b203::kVoiceMeterTimbreLeastFromX19 % alignof(float) == 0);
+    static_assert(b203::kVoiceMeterTimbreGreatestFromX19 % alignof(float) == 0);
+    *reinterpret_cast<float*>(x19 + b203::kVoiceMeterTimbreLeastFromX19) = st->tmMeterMin;
+    *reinterpret_cast<float*>(x19 + b203::kVoiceMeterTimbreGreatestFromX19) = st->tmMeterMax;
 }
 
-void timbreMeter(const void* osc, void* voiceX19) {
-  OscState* const st = lookupState(osc);
-  if (st == nullptr || !st->tmMeterValid) {
-    return;
-  }
-  // The pair is this invocation's alone. It is spent here, stored or not, so that none
-  // of it can show in the next invocation.
-  st->tmMeterValid = false;
+} // namespace aalto2mod
 
-  // The meter rows are addressed from x19, as the plugin's own store of this pair is.
-  // The byte that says whether the plugin's pass ran in this call, as it did for that
-  // pair, is addressed from the voice's start, x19 − kVoiceX19Offset.
-  auto* const x19 = static_cast<unsigned char*>(voiceX19);
-  constexpr uint32_t editorByte = b203::kVoiceEditorVisible - b203::kVoiceX19Offset;
-  if ((x19[editorByte] & 1u) == 0) {
-    return;  // the editor is closed: the plugin left its meters as they were
-  }
-  static_assert(b203::kVoiceMeterTimbreLeastFromX19 % alignof(float) == 0);
-  static_assert(b203::kVoiceMeterTimbreGreatestFromX19 % alignof(float) == 0);
-  *reinterpret_cast<float*>(x19 + b203::kVoiceMeterTimbreLeastFromX19) = st->tmMeterMin;
-  *reinterpret_cast<float*>(x19 + b203::kVoiceMeterTimbreGreatestFromX19) = st->tmMeterMax;
+extern "C" void aalto2mod_after_core(
+    float* carrier, const float* in7, const float* mod, const void* frameSp, const void* osc
+)
+{
+    aalto2mod::afterCore(carrier, in7, mod, frameSp, osc);
 }
 
-}  // namespace aalto2mod
-
-extern "C" void aalto2mod_after_core(float* carrier, const float* in7,
-                                     const float* mod, const void* frameSp,
-                                     const void* osc) {
-  aalto2mod::afterCore(carrier, in7, mod, frameSp, osc);
+extern "C" void aalto2mod_core_timbre(float* timbreArg, const float* mod, const void* osc)
+{
+    aalto2mod::timbreMod(timbreArg, mod, osc);
 }
 
-extern "C" void aalto2mod_core_timbre(float* timbreArg, const float* mod,
-                                       const void* osc) {
-  aalto2mod::timbreMod(timbreArg, mod, osc);
-}
-
-extern "C" void aalto2mod_timbre_meter(const void* osc, void* voiceX19) {
-  aalto2mod::timbreMeter(osc, voiceX19);
+extern "C" void aalto2mod_timbre_meter(const void* osc, void* voiceX19)
+{
+    aalto2mod::timbreMeter(osc, voiceX19);
 }

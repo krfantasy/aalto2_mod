@@ -12,4 +12,4 @@ namespace aalto2mod {
 // Never call it from the audio thread: it takes a mutex and does file I/O.
 void logLine(const std::string& line) noexcept;
 
-}  // namespace aalto2mod
+} // namespace aalto2mod

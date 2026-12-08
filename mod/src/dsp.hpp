@@ -34,8 +34,8 @@ float depthFromIndex(float indexReal);
 // constructible, so an array of them can be zero-initialised static storage. A local
 // one is therefore uninitialized until it is given its start, as in `Smoother s{0.f}`.
 struct Smoother {
-  float y;
-  float next(float target);
+    float y;
+    float next(float target);
 };
 
 // The AM route over one block, in place: the carrier goes from dry to the carrier
@@ -64,7 +64,6 @@ void applyAm(float* carrier, const float* mod, float depth, float enabled, Smoot
 // than std::clamp on purpose: a result that is not a number (a NaN modulator sample, or
 // a NaN already in the buffer) fails the first comparison and becomes 0, where
 // std::clamp would hand the NaN on to the waveshaper.
-void applyTimbreMod(float* timbreArg, const float* mod, float depth, float enabled,
-                    Smoother& s);
+void applyTimbreMod(float* timbreArg, const float* mod, float depth, float enabled, Smoother& s);
 
-}  // namespace aalto2mod
+} // namespace aalto2mod

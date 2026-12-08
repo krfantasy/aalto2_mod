@@ -33,33 +33,38 @@ using SlotStamp = std::atomic_ref<uint64_t>;
 static_assert(SlotPointer::is_always_lock_free);
 static_assert(SlotStamp::is_always_lock_free);
 
-const void* ownerOf(OscState& slot) {
-  return SlotPointer(slot.osc).load(std::memory_order_acquire);
+const void* ownerOf(OscState& slot)
+{
+    return SlotPointer(slot.osc).load(std::memory_order_acquire);
 }
 
-uint64_t stampOf(OscState& slot) {
-  return SlotStamp(slot.stamp).load(std::memory_order_relaxed);
+uint64_t stampOf(OscState& slot)
+{
+    return SlotStamp(slot.stamp).load(std::memory_order_relaxed);
 }
 
 // One claim: the slot becomes `osc`'s only if its pointer still equals `expected`,
 // the value that was seen.
-bool claim(OscState& slot, const void* expected, const void* osc) {
-  return SlotPointer(slot.osc).compare_exchange_strong(
-      expected, osc, std::memory_order_acq_rel, std::memory_order_acquire);
+bool claim(OscState& slot, const void* expected, const void* osc)
+{
+    return SlotPointer(slot.osc).compare_exchange_strong(
+        expected, osc, std::memory_order_acq_rel, std::memory_order_acquire
+    );
 }
 
 // A new owner starts from zero: no depth behind it, its routes faded out, and no
 // timbre meter waiting: the pair in the slot belongs to the oscillator that had it.
-void resetValues(OscState& slot) {
-  slot.fm = 0.f;
-  slot.am = 0.f;
-  slot.timbreMod = 0.f;
-  slot.index = 0.f;
-  slot.amSmoother.y = 0.f;
-  slot.tmSmoother.y = 0.f;
-  slot.tmMeterMin = 0.f;
-  slot.tmMeterMax = 0.f;
-  slot.tmMeterValid = false;
+void resetValues(OscState& slot)
+{
+    slot.fm = 0.f;
+    slot.am = 0.f;
+    slot.timbreMod = 0.f;
+    slot.index = 0.f;
+    slot.amSmoother.y = 0.f;
+    slot.tmSmoother.y = 0.f;
+    slot.tmMeterMin = 0.f;
+    slot.tmMeterMax = 0.f;
+    slot.tmMeterValid = false;
 }
 
 // One whole claim of `slot` for `osc`: true when the slot is `osc`'s, stamped with
@@ -71,115 +76,125 @@ void resetValues(OscState& slot) {
 // seen longest ago, by the stamp of an owner that has just been replaced, and so takes
 // the slot from under its new owner. A stamp stored for an exchange that is then lost
 // is harmless: the slot went to a thread that stores its own stamp with it.
-bool take(OscState& slot, const void* seen, const void* osc, uint64_t now) {
-  SlotStamp(slot.stamp).store(now, std::memory_order_relaxed);
-  if (!claim(slot, seen, osc)) {
-    return false;
-  }
-  resetValues(slot);
-  return true;
+bool take(OscState& slot, const void* seen, const void* osc, uint64_t now)
+{
+    SlotStamp(slot.stamp).store(now, std::memory_order_relaxed);
+    if (!claim(slot, seen, osc)) {
+        return false;
+    }
+    resetValues(slot);
+    return true;
 }
 
 // Whether the owner of `slot` was last seen longer than the window before `now`. The
 // difference is taken as signed, so a stamp that lies ahead of `now` is never stale.
 // A window of 0 means nothing is stale.
-bool isStale(OscState& slot, uint64_t now, uint64_t staleTicks) {
-  return staleTicks != 0 &&
-         static_cast<int64_t>(now - stampOf(slot)) > static_cast<int64_t>(staleTicks);
+bool isStale(OscState& slot, uint64_t now, uint64_t staleTicks)
+{
+    return staleTicks != 0 &&
+           static_cast<int64_t>(now - stampOf(slot)) > static_cast<int64_t>(staleTicks);
 }
 
 // The slot whose owner is `osc`, or nullptr when there is none.
-OscState* ownedBy(OscTable& table, const void* osc) {
-  for (OscState& slot : table.slots) {
-    if (ownerOf(slot) == osc) {
-      return &slot;
-    }
-  }
-  return nullptr;
-}
-
-}  // namespace
-
-OscState* lookupState(OscTable& table, const void* osc) {
-  return ownedBy(table, osc);
-}
-
-OscState& stateForAt(OscTable& table, const void* osc, uint64_t now, uint64_t staleTicks) {
-  // 1. The oscillator may own a slot already. It keeps it. When the slot is stale, what
-  //    is in it belongs to an earlier life of the address, and is reset: the stamp
-  //    goes first, so that the slot looks fresh from the earliest moment.
-  if (OscState* own = ownedBy(table, osc)) {
-    const bool stale = isStale(*own, now, staleTicks);
-    SlotStamp(own->stamp).store(now, std::memory_order_relaxed);
-    if (stale) {
-      resetValues(*own);
-    }
-    return *own;
-  }
-
-  // 2 to 4. Claim one. Every exchange is from the pointer that was seen, so a slot that
-  //    changed under the claim is never taken, and a lost exchange tries the next
-  //    candidate.
-  for (;;) {
-    // 2. A slot that was never claimed, the first in index order. Only a slot seen free
-    //    is claimed: a claim stamps the slot before the exchange, and a slot that is not
-    //    a candidate is not this claim's to stamp.
+OscState* ownedBy(OscTable& table, const void* osc)
+{
     for (OscState& slot : table.slots) {
-      const void* seen = ownerOf(slot);
-      if (seen == nullptr && take(slot, seen, osc, now)) {
-        return slot;
-      }
+        if (ownerOf(slot) == osc) {
+            return &slot;
+        }
     }
-
-    // 3. A stale slot, the first in index order: its owner has not been seen for longer
-    //    than the window. The pointer is read before the stamp that judges it, and the
-    //    exchange is from that pointer.
-    for (OscState& slot : table.slots) {
-      const void* seen = ownerOf(slot);
-      if (seen != nullptr && isStale(slot, now, staleTicks) && take(slot, seen, osc, now)) {
-        return slot;
-      }
-    }
-
-    // 4. Every slot is claimed and fresh: the one seen longest ago goes, the lower index
-    //    of two seen equally long ago. Each slot's pointer is read before its stamp, and
-    //    the exchange is from the pointer that was read with the smallest stamp.
-    OscState* stalest = nullptr;
-    const void* stalestOwner = nullptr;
-    uint64_t oldest = 0;
-    for (OscState& slot : table.slots) {
-      const void* seen = ownerOf(slot);
-      if (seen == nullptr) {
-        continue;  // free after all: the next round claims it at 2
-      }
-      const uint64_t stamp = stampOf(slot);
-      if (stalest == nullptr || stamp < oldest) {
-        stalest = &slot;
-        stalestOwner = seen;
-        oldest = stamp;
-      }
-    }
-    if (stalest != nullptr && take(*stalest, stalestOwner, osc, now)) {
-      return *stalest;
-    }
-    // Lost the exchange: the candidate changed under it. Start over.
-  }
+    return nullptr;
 }
 
-uint64_t staleTicksFromTimebase(uint32_t numer, uint32_t denom) {
-  return 1'000'000'000ull * denom / numer;
+} // namespace
+
+OscState* lookupState(OscTable& table, const void* osc)
+{
+    return ownedBy(table, osc);
 }
 
-void initStaleWindow() {
-  mach_timebase_info_data_t timebase{};
-  if (mach_timebase_info(&timebase) != KERN_SUCCESS || timebase.numer == 0) {
-    // Without a timebase there is no window. The window stays at 0, nothing is stale,
-    // and the table keeps 256 entries, taking the one seen longest ago when it is full.
-    logLine("state table: the timebase of mach_absolute_time could not be read; no entry is reused");
-    return;
-  }
-  g_staleTicks.store(staleTicksFromTimebase(timebase.numer, timebase.denom),
-                     std::memory_order_release);
+OscState& stateForAt(OscTable& table, const void* osc, uint64_t now, uint64_t staleTicks)
+{
+    // 1. The oscillator may own a slot already. It keeps it. When the slot is stale, what
+    //    is in it belongs to an earlier life of the address, and is reset: the stamp
+    //    goes first, so that the slot looks fresh from the earliest moment.
+    if (OscState* own = ownedBy(table, osc)) {
+        const bool stale = isStale(*own, now, staleTicks);
+        SlotStamp(own->stamp).store(now, std::memory_order_relaxed);
+        if (stale) {
+            resetValues(*own);
+        }
+        return *own;
+    }
+
+    // 2 to 4. Claim one. Every exchange is from the pointer that was seen, so a slot that
+    //    changed under the claim is never taken, and a lost exchange tries the next
+    //    candidate.
+    for (;;) {
+        // 2. A slot that was never claimed, the first in index order. Only a slot seen free
+        //    is claimed: a claim stamps the slot before the exchange, and a slot that is not
+        //    a candidate is not this claim's to stamp.
+        for (OscState& slot : table.slots) {
+            const void* seen = ownerOf(slot);
+            if (seen == nullptr && take(slot, seen, osc, now)) {
+                return slot;
+            }
+        }
+
+        // 3. A stale slot, the first in index order: its owner has not been seen for longer
+        //    than the window. The pointer is read before the stamp that judges it, and the
+        //    exchange is from that pointer.
+        for (OscState& slot : table.slots) {
+            const void* seen = ownerOf(slot);
+            if (seen != nullptr && isStale(slot, now, staleTicks) && take(slot, seen, osc, now)) {
+                return slot;
+            }
+        }
+
+        // 4. Every slot is claimed and fresh: the one seen longest ago goes, the lower index
+        //    of two seen equally long ago. Each slot's pointer is read before its stamp, and
+        //    the exchange is from the pointer that was read with the smallest stamp.
+        OscState* stalest = nullptr;
+        const void* stalestOwner = nullptr;
+        uint64_t oldest = 0;
+        for (OscState& slot : table.slots) {
+            const void* seen = ownerOf(slot);
+            if (seen == nullptr) {
+                continue; // free after all: the next round claims it at 2
+            }
+            const uint64_t stamp = stampOf(slot);
+            if (stalest == nullptr || stamp < oldest) {
+                stalest = &slot;
+                stalestOwner = seen;
+                oldest = stamp;
+            }
+        }
+        if (stalest != nullptr && take(*stalest, stalestOwner, osc, now)) {
+            return *stalest;
+        }
+        // Lost the exchange: the candidate changed under it. Start over.
+    }
+}
+
+uint64_t staleTicksFromTimebase(uint32_t numer, uint32_t denom)
+{
+    return 1'000'000'000ull * denom / numer;
+}
+
+void initStaleWindow()
+{
+    mach_timebase_info_data_t timebase{};
+    if (mach_timebase_info(&timebase) != KERN_SUCCESS || timebase.numer == 0) {
+        // Without a timebase there is no window. The window stays at 0, nothing is stale,
+        // and the table keeps 256 entries, taking the one seen longest ago when it is full.
+        logLine(
+            "state table: the timebase of mach_absolute_time could not be read; no entry is reused"
+        );
+        return;
+    }
+    g_staleTicks.store(
+        staleTicksFromTimebase(timebase.numer, timebase.denom), std::memory_order_release
+    );
 }
 
 // The four paths, built at compile time: nothing is initialised on the audio thread.
@@ -188,29 +203,31 @@ constexpr ml::Path kPathOscAm = ml::makePath("osc/am");
 constexpr ml::Path kPathOscTimbreMod = ml::makePath("osc/timbre_mod");
 constexpr ml::Path kPathOscIndex = ml::makePath("osc/index");
 
-void refreshOscState(const ml::Api& api, OscState& st, const void* synth) {
-  const void* store =
-      static_cast<const unsigned char*>(synth) + b203::kSynthParamStore;
-  st.fm = api.realFloatValueAtPath(store, kPathOscFm);
-  st.am = api.realFloatValueAtPath(store, kPathOscAm);
-  st.timbreMod = api.realFloatValueAtPath(store, kPathOscTimbreMod);
-  st.index = api.realFloatValueAtPath(store, kPathOscIndex);
+void refreshOscState(const ml::Api& api, OscState& st, const void* synth)
+{
+    const void* store = static_cast<const unsigned char*>(synth) + b203::kSynthParamStore;
+    st.fm = api.realFloatValueAtPath(store, kPathOscFm);
+    st.am = api.realFloatValueAtPath(store, kPathOscAm);
+    st.timbreMod = api.realFloatValueAtPath(store, kPathOscTimbreMod);
+    st.index = api.realFloatValueAtPath(store, kPathOscIndex);
 }
 
-bool fmGateCloses(const OscState& st) {
-  return st.fm < 0.5f;
+bool fmGateCloses(const OscState& st)
+{
+    return st.fm < 0.5f;
 }
 
-const float* gatedInput(OscState& st, const float* rows) {
-  if (rows == nullptr || !fmGateCloses(st)) {
-    return rows;
-  }
-  std::memcpy(st.gatedBlock, rows, sizeof st.gatedBlock);
-  float* row = st.gatedBlock + static_cast<size_t>(kRowIndex) * kOscInputRowFloats;
-  for (size_t i = 0; i < kOscInputRowFloats; ++i) {
-    row[i] = 0.f;
-  }
-  return st.gatedBlock;
+const float* gatedInput(OscState& st, const float* rows)
+{
+    if (rows == nullptr || !fmGateCloses(st)) {
+        return rows;
+    }
+    std::memcpy(st.gatedBlock, rows, sizeof st.gatedBlock);
+    float* row = st.gatedBlock + static_cast<size_t>(kRowIndex) * kOscInputRowFloats;
+    for (size_t i = 0; i < kOscInputRowFloats; ++i) {
+        row[i] = 0.f;
+    }
+    return st.gatedBlock;
 }
 
-}  // namespace aalto2mod
+} // namespace aalto2mod

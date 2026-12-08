@@ -25,7 +25,7 @@ constexpr size_t kOscToggleCount = 3;
 // `bounds` of a widget as the plugin keeps them. The plugin's own ml::Rect is
 // polymorphic and is never handed over by value.
 struct Rect {
-  float x, y, w, h;
+    float x, y, w, h;
 };
 
 // What AaltoSynthView::addControlLabel adds to the point it is handed before it centres
@@ -67,21 +67,22 @@ constexpr double kControlLabelOffsetY = 0.06;
 // offsets"); the distances between the caption, the square, the bracket line and the
 // title's text are the same under both.
 struct OscToggleLayout {
-  double centerX[kOscToggleCount];
-  double labelY;
-  double toggleY;
-  double toggleSize;
-  double labelTextSize;
-  double clickW;
-  double clickH;
+    double centerX[kOscToggleCount];
+    double labelY;
+    double toggleY;
+    double toggleSize;
+    double labelTextSize;
+    double clickW;
+    double clickH;
 };
 
 extern const OscToggleLayout kOscToggleLayout;
 
 // A cell value rounded to the float the plugin takes, once, at the end of its
 // computation: 1.20 - 0.145 then comes out as 1.055 and not as the float just above it.
-inline float cellValue(double value) {
-  return static_cast<float>(value);
+inline float cellValue(double value)
+{
+    return static_cast<float>(value);
 }
 
 // The click rectangle of toggle i. Without an origin it is counted from the section's
@@ -92,11 +93,14 @@ inline float cellValue(double value) {
 // kOscToggleLayout it runs from y 1.965 to 2.245 and covers the caption and the square
 // as they are drawn: the caption's body from 1.98375 to 2.04625, the square from 2.105
 // to 2.205.
-inline Rect toggleRect(const OscToggleLayout& layout, int i, double originX = 0.,
-                       double originY = 0.) {
-  return {cellValue(originX + layout.centerX[i] - layout.clickW / 2.),
-          cellValue(originY + layout.toggleY - layout.clickH / 2.),
-          cellValue(layout.clickW), cellValue(layout.clickH)};
+inline Rect
+toggleRect(const OscToggleLayout& layout, int i, double originX = 0., double originY = 0.)
+{
+    return {
+        cellValue(originX + layout.centerX[i] - layout.clickW / 2.),
+        cellValue(originY + layout.toggleY - layout.clickH / 2.), cellValue(layout.clickW),
+        cellValue(layout.clickH)
+    };
 }
 
-}  // namespace aalto2mod
+} // namespace aalto2mod

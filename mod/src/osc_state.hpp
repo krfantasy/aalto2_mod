@@ -40,21 +40,21 @@ inline constexpr size_t kOscInputFloats = kOscInputRows * kOscInputRowFloats;
 // is never constructed or destroyed, only claimed. That is why Smoother has no default
 // member initializer: a zeroed entry is a ready one, its smoother at 0.
 struct OscState {
-  const void* osc;                 // the owner; nullptr until the slot is first claimed
-  uint64_t stamp;                  // the clock at the owner's last refresh
-  float fm, am, timbreMod, index;  // the owner's knob values, refreshed every block
-  Smoother amSmoother;             // the AM crossfade factor, carried from core call to core call
-  Smoother tmSmoother;             // the timbre route's crossfade factor, likewise
-  // The timbre route's meter: the least and the greatest value the route left in the
-  // timbre over one oscillator invocation, both of its core calls counted, from the
-  // first core call in which the route ran until the timbre-meter hook took the pair.
-  // tmMeterValid says whether a pair is waiting.
-  float tmMeterMin, tmMeterMax;
-  bool tmMeterValid;
-  // The block the oscillator is called with while its FM gate is closed (gatedInput
-  // below): its input block with the index row at zero. One per oscillator, so voices
-  // gated on parallel threads never write into the same block.
-  alignas(b203::kOscInputAlign) float gatedBlock[kOscInputFloats];
+    const void* osc;                // the owner; nullptr until the slot is first claimed
+    uint64_t stamp;                 // the clock at the owner's last refresh
+    float fm, am, timbreMod, index; // the owner's knob values, refreshed every block
+    Smoother amSmoother;            // the AM crossfade factor, carried from core call to core call
+    Smoother tmSmoother;            // the timbre route's crossfade factor, likewise
+    // The timbre route's meter: the least and the greatest value the route left in the
+    // timbre over one oscillator invocation, both of its core calls counted, from the
+    // first core call in which the route ran until the timbre-meter hook took the pair.
+    // tmMeterValid says whether a pair is waiting.
+    float tmMeterMin, tmMeterMax;
+    bool tmMeterValid;
+    // The block the oscillator is called with while its FM gate is closed (gatedInput
+    // below): its input block with the index row at zero. One per oscillator, so voices
+    // gated on parallel threads never write into the same block.
+    alignas(b203::kOscInputAlign) float gatedBlock[kOscInputFloats];
 };
 static_assert(std::is_trivially_constructible_v<OscState>);
 static_assert(std::is_trivially_copyable_v<OscState>);
@@ -68,7 +68,7 @@ inline constexpr size_t kOscTableSize = 256;
 // The table: every entry in one row. Trivial and zero-initialised, so that the
 // production table is ready before anything runs, and a test can use one of its own.
 struct OscTable {
-  OscState slots[kOscTableSize];
+    OscState slots[kOscTableSize];
 };
 static_assert(std::is_trivially_constructible_v<OscTable>);
 static_assert(std::is_trivially_copyable_v<OscTable>);
@@ -131,15 +131,18 @@ void initStaleWindow();
 // lock. It has one system call, on the path for a clock the kernel has not
 // calibrated; the kernel has calibrated this machine's (the state byte in the
 // commpage is 3 here), so that path is not taken.
-inline OscState& stateFor(const void* osc) {
-  return stateForAt(g_oscTable, osc, mach_absolute_time(),
-                    g_staleTicks.load(std::memory_order_relaxed));
+inline OscState& stateFor(const void* osc)
+{
+    return stateForAt(
+        g_oscTable, osc, mach_absolute_time(), g_staleTicks.load(std::memory_order_relaxed)
+    );
 }
 
 // The later hooks' way to the entry of `osc`: the entry, or nullptr when the
 // oscillator has none. Without an entry they write nothing.
-inline OscState* lookupState(const void* osc) {
-  return lookupState(g_oscTable, osc);
+inline OscState* lookupState(const void* osc)
+{
+    return lookupState(g_oscTable, osc);
 }
 
 // Reads osc/fm, osc/am, osc/timbre_mod and osc/index from the parameter store of
@@ -147,8 +150,9 @@ inline OscState* lookupState(const void* osc) {
 void refreshOscState(const ml::Api& api, OscState& st, const void* synth);
 
 // The same through the plugin's own call table: the form the audio thread uses.
-inline void refreshOscState(OscState& st, const void* synth) {
-  refreshOscState(ml::pluginApi(), st, synth);
+inline void refreshOscState(OscState& st, const void* synth)
+{
+    refreshOscState(ml::pluginApi(), st, synth);
 }
 
 // ---- The FM gate -----------------------------------------------------------------------------
@@ -209,8 +213,9 @@ const float* onVoiceOscillator(const void* osc, const void* synth, const float* 
 // depthFromIndex(index) says; with the toggle off, the default, and the crossfade back
 // at zero, nothing is written. Called from aalto2mod_stub_after_core, on the audio
 // thread.
-void afterCore(float* carrier, const float* in7, const float* mod, const void* frameSp,
-               const void* osc);
+void afterCore(
+    float* carrier, const float* in7, const float* mod, const void* frameSp, const void* osc
+);
 
 // The core-timbre hook body. Called inside AaltoOscillator::processCore, after the
 // loop that made this half-block's modulator and before the code that consumes the
@@ -254,4 +259,4 @@ void timbreMeter(const void* osc, void* voiceX19);
 // timbre-meter site, x22 at the after-core site, x21 at the core-timbre site.
 // The FM gate has no site of its own: it rides on the voice hook (gatedInput).
 
-}  // namespace aalto2mod
+} // namespace aalto2mod

@@ -10,16 +10,16 @@ namespace aalto2mod {
 // patched. Addresses are runtime addresses; the unslided constants of aalto_build.hpp
 // are turned into runtime ones with pluginImageBase() before they get here.
 struct HookSpec {
-  uintptr_t site;
-  uint32_t expectedWord;
-  const void* stub;
-  const char* name;
+    uintptr_t site;
+    uint32_t expectedWord;
+    const void* stub;
+    const char* name;
 };
 
 // The code cave. `next` is where the next veneer goes and advances 16 bytes per
 // installed hook. Production starts it at pluginImageBase() + b203::kCaveAddr.
 struct Cave {
-  uintptr_t next;
+    uintptr_t next;
 };
 
 // The ARM64 B instruction that jumps from `from` to `to`: a 26-bit signed offset in
@@ -62,4 +62,4 @@ bool protectionChangesWork(uintptr_t address);
 // header address is also the slide: base + unslid addresses the plugin's instructions.
 uintptr_t pluginImageBase();
 
-}  // namespace aalto2mod
+} // namespace aalto2mod

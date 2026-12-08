@@ -48,111 +48,115 @@ bool g_paramsInstalled = false;
 // without the routes, the FM gate without AM and timbre, or the timbre route without
 // its display, leave the plugin running as the vendor's does, or with less than the
 // mod adds. onLoad below runs it and lets nothing it throws out.
-void installHooks() {
-  aalto2mod::logLine("aalto2mod loaded into pid " + std::to_string(::getpid()));
+void installHooks()
+{
+    aalto2mod::logLine("aalto2mod loaded into pid " + std::to_string(::getpid()));
 
-  const uintptr_t base = aalto2mod::pluginImageBase();
-  if (base == 0) {
-    aalto2mod::logLine("skip params: the plugin image is not loaded");
-    return;
-  }
-  g_cave.next = base + aalto2mod::b203::kCaveAddr;
+    const uintptr_t base = aalto2mod::pluginImageBase();
+    if (base == 0) {
+        aalto2mod::logLine("skip params: the plugin image is not loaded");
+        return;
+    }
+    g_cave.next = base + aalto2mod::b203::kCaveAddr;
 
-  // The cave holds no code yet, so this is where to find out whether the two protection
-  // changes a hook needs can be made at all. A failure here costs nothing, and it would
-  // be the same failure on a site page, where it would leave code that cannot be
-  // executed. The probe's own log line, written just before this one, says which
-  // change failed and how.
-  if (!aalto2mod::protectionChangesWork(g_cave.next)) {
-    aalto2mod::logLine(
-        "skip params, voice, after-core, timbre, timbre-meter and osc-ui: nothing is installed");
-    return;
-  }
+    // The cave holds no code yet, so this is where to find out whether the two protection
+    // changes a hook needs can be made at all. A failure here costs nothing, and it would
+    // be the same failure on a site page, where it would leave code that cannot be
+    // executed. The probe's own log line, written just before this one, says which
+    // change failed and how.
+    if (!aalto2mod::protectionChangesWork(g_cave.next)) {
+        aalto2mod::logLine(
+            "skip params, voice, after-core, timbre, timbre-meter and osc-ui: nothing is installed"
+        );
+        return;
+    }
 
-  g_aalto2mod_params_resume = base + aalto2mod::b203::kReturnParams;
+    g_aalto2mod_params_resume = base + aalto2mod::b203::kReturnParams;
 
-  const aalto2mod::HookSpec spec{base + aalto2mod::b203::kSiteParams,
-                                 aalto2mod::b203::kWordParams,
-                                 reinterpret_cast<const void*>(&aalto2mod_stub_ctor),
-                                 "params"};
-  g_paramsInstalled = aalto2mod::installHook(spec, g_cave);
-  // installHook logs the detail of a failure itself ("skip params" on a word
-  // mismatch, the mach_vm_protect error otherwise); this line is the one answer to
-  // "did it install?".
-  aalto2mod::logLine(g_paramsInstalled ? "installed params" : "skip params");
+    const aalto2mod::HookSpec spec{
+        base + aalto2mod::b203::kSiteParams, aalto2mod::b203::kWordParams,
+        reinterpret_cast<const void*>(&aalto2mod_stub_ctor), "params"
+    };
+    g_paramsInstalled = aalto2mod::installHook(spec, g_cave);
+    // installHook logs the detail of a failure itself ("skip params" on a word
+    // mismatch, the mach_vm_protect error otherwise); this line is the one answer to
+    // "did it install?".
+    aalto2mod::logLine(g_paramsInstalled ? "installed params" : "skip params");
 
-  // The plugin-call table initialises itself on first use: do that here, on the
-  // loading thread, so the audio thread never sees the initialisation.
-  (void)aalto2mod::ml::pluginApi();
-  // The same for the stale window of the oscillator state table, in ticks of
-  // mach_absolute_time(): it is computed here, once, and the audio thread only reads
-  // the stored window.
-  aalto2mod::initStaleWindow();
-  // The probe's environment variables, read once; when the directory is unset the
-  // audio hooks do no I/O at all.
-  aalto2mod::probe::init();
-  // The same for the GUI probe: its widget dump stays off unless asked for.
-  aalto2mod::readUiProbeFlag();
+    // The plugin-call table initialises itself on first use: do that here, on the
+    // loading thread, so the audio thread never sees the initialisation.
+    (void)aalto2mod::ml::pluginApi();
+    // The same for the stale window of the oscillator state table, in ticks of
+    // mach_absolute_time(): it is computed here, once, and the audio thread only reads
+    // the stored window.
+    aalto2mod::initStaleWindow();
+    // The probe's environment variables, read once; when the directory is unset the
+    // audio hooks do no I/O at all.
+    aalto2mod::probe::init();
+    // The same for the GUI probe: its widget dump stays off unless asked for.
+    aalto2mod::readUiProbeFlag();
 
-  // The later hooks install only on top of the params hook: without the parameters
-  // they would read, the stock behavior is the safe state. That goes for the GUI hook
-  // too: what belongs on its panel are the toggles of the three parameters.
-  if (g_paramsInstalled) {
-    g_aalto2mod_voice_resume = base + aalto2mod::b203::kReturnVoice;
-    const aalto2mod::HookSpec voice{base + aalto2mod::b203::kSiteVoice,
-                                    aalto2mod::b203::kWordVoice,
-                                    reinterpret_cast<const void*>(&aalto2mod_stub_voice),
-                                    "voice"};
-    const bool voiceInstalled = aalto2mod::installHook(voice, g_cave);
-    aalto2mod::logLine(voiceInstalled ? "installed voice" : "skip voice");
+    // The later hooks install only on top of the params hook: without the parameters
+    // they would read, the stock behavior is the safe state. That goes for the GUI hook
+    // too: what belongs on its panel are the toggles of the three parameters.
+    if (g_paramsInstalled) {
+        g_aalto2mod_voice_resume = base + aalto2mod::b203::kReturnVoice;
+        const aalto2mod::HookSpec voice{
+            base + aalto2mod::b203::kSiteVoice, aalto2mod::b203::kWordVoice,
+            reinterpret_cast<const void*>(&aalto2mod_stub_voice), "voice"
+        };
+        const bool voiceInstalled = aalto2mod::installHook(voice, g_cave);
+        aalto2mod::logLine(voiceInstalled ? "installed voice" : "skip voice");
 
-    g_aalto2mod_after_core_resume = base + aalto2mod::b203::kReturnAfterCore;
-    const aalto2mod::HookSpec afterCore{base + aalto2mod::b203::kSiteAfterCore,
-                                        aalto2mod::b203::kWordAfterCore,
-                                        reinterpret_cast<const void*>(&aalto2mod_stub_after_core),
-                                        "after-core"};
-    const bool afterCoreInstalled = aalto2mod::installHook(afterCore, g_cave);
-    aalto2mod::logLine(afterCoreInstalled ? "installed after-core" : "skip after-core");
+        g_aalto2mod_after_core_resume = base + aalto2mod::b203::kReturnAfterCore;
+        const aalto2mod::HookSpec afterCore{
+            base + aalto2mod::b203::kSiteAfterCore, aalto2mod::b203::kWordAfterCore,
+            reinterpret_cast<const void*>(&aalto2mod_stub_after_core), "after-core"
+        };
+        const bool afterCoreInstalled = aalto2mod::installHook(afterCore, g_cave);
+        aalto2mod::logLine(afterCoreInstalled ? "installed after-core" : "skip after-core");
 
-    g_aalto2mod_core_timbre_resume = base + aalto2mod::b203::kReturnCoreTimbre;
-    const aalto2mod::HookSpec coreTimbre{base + aalto2mod::b203::kSiteCoreTimbre,
-                                         aalto2mod::b203::kWordCoreTimbre,
-                                         reinterpret_cast<const void*>(&aalto2mod_stub_core_timbre),
-                                         "timbre"};
-    const bool timbreInstalled = aalto2mod::installHook(coreTimbre, g_cave);
-    aalto2mod::logLine(timbreInstalled ? "installed timbre" : "skip timbre");
+        g_aalto2mod_core_timbre_resume = base + aalto2mod::b203::kReturnCoreTimbre;
+        const aalto2mod::HookSpec coreTimbre{
+            base + aalto2mod::b203::kSiteCoreTimbre, aalto2mod::b203::kWordCoreTimbre,
+            reinterpret_cast<const void*>(&aalto2mod_stub_core_timbre), "timbre"
+        };
+        const bool timbreInstalled = aalto2mod::installHook(coreTimbre, g_cave);
+        aalto2mod::logLine(timbreInstalled ? "installed timbre" : "skip timbre");
 
-    // The display of the timbre route. It stores the pair the core-timbre hook measures,
-    // and without that hook no pair is ever waiting, so the two may be installed in
-    // either order and each on its own.
-    g_aalto2mod_timbre_meter_resume = base + aalto2mod::b203::kReturnTimbreMeter;
-    const aalto2mod::HookSpec timbreMeter{
-        base + aalto2mod::b203::kSiteTimbreMeter, aalto2mod::b203::kWordTimbreMeter,
-        reinterpret_cast<const void*>(&aalto2mod_stub_timbre_meter), "timbre-meter"};
-    const bool meterInstalled = aalto2mod::installHook(timbreMeter, g_cave);
-    aalto2mod::logLine(meterInstalled ? "installed timbre-meter" : "skip timbre-meter");
+        // The display of the timbre route. It stores the pair the core-timbre hook measures,
+        // and without that hook no pair is ever waiting, so the two may be installed in
+        // either order and each on its own.
+        g_aalto2mod_timbre_meter_resume = base + aalto2mod::b203::kReturnTimbreMeter;
+        const aalto2mod::HookSpec timbreMeter{
+            base + aalto2mod::b203::kSiteTimbreMeter, aalto2mod::b203::kWordTimbreMeter,
+            reinterpret_cast<const void*>(&aalto2mod_stub_timbre_meter), "timbre-meter"
+        };
+        const bool meterInstalled = aalto2mod::installHook(timbreMeter, g_cave);
+        aalto2mod::logLine(meterInstalled ? "installed timbre-meter" : "skip timbre-meter");
 
-    g_aalto2mod_osc_ui_resume = base + aalto2mod::b203::kReturnOscUi;
-    const aalto2mod::HookSpec oscUi{base + aalto2mod::b203::kSiteOscUi,
-                                    aalto2mod::b203::kWordOscUi,
-                                    reinterpret_cast<const void*>(&aalto2mod_stub_osc_ui),
-                                    "osc-ui"};
-    const bool oscUiInstalled = aalto2mod::installHook(oscUi, g_cave);
-    aalto2mod::logLine(oscUiInstalled ? "installed osc-ui" : "skip osc-ui");
-  }
+        g_aalto2mod_osc_ui_resume = base + aalto2mod::b203::kReturnOscUi;
+        const aalto2mod::HookSpec oscUi{
+            base + aalto2mod::b203::kSiteOscUi, aalto2mod::b203::kWordOscUi,
+            reinterpret_cast<const void*>(&aalto2mod_stub_osc_ui), "osc-ui"
+        };
+        const bool oscUiInstalled = aalto2mod::installHook(oscUi, g_cave);
+        aalto2mod::logLine(oscUiInstalled ? "installed osc-ui" : "skip osc-ui");
+    }
 }
 
-}  // namespace
+} // namespace
 
 namespace aalto2mod {
 
 // True when the params hook installed, so osc/fm, osc/am and osc/timbre_mod exist
 // and later hooks can address them.
-bool paramsHookInstalled() {
-  return g_paramsInstalled;
+bool paramsHookInstalled()
+{
+    return g_paramsInstalled;
 }
 
-}  // namespace aalto2mod
+} // namespace aalto2mod
 
 // Runs when the dylib is loaded. A patched bundle therefore installs its hooks as
 // soon as it is opened by any host, before the first plugin instance is built.
@@ -162,15 +166,20 @@ bool paramsHookInstalled() {
 // hooks installed before it are a safe partial set, and the plugin runs without the
 // others. The handler cannot throw either: building its line allocates, and that is
 // caught too.
-__attribute__((constructor)) void onLoad() {
-  try {
-    installHooks();
-  } catch (...) {
+__attribute__((constructor)) void onLoad()
+{
     try {
-      aalto2mod::logLine("onLoad: stopped by an exception. The hooks installed before it "
-                         "stay; the others are missing and the plugin runs without them.");
-    } catch (...) {
-      // Nothing more can be said. Dropping the line beats terminating the host.
+        installHooks();
     }
-  }
+    catch (...) {
+        try {
+            aalto2mod::logLine(
+                "onLoad: stopped by an exception. The hooks installed before it "
+                "stay; the others are missing and the plugin runs without them."
+            );
+        }
+        catch (...) {
+            // Nothing more can be said. Dropping the line beats terminating the host.
+        }
+    }
 }

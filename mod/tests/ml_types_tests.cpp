@@ -9,90 +9,124 @@
 #include <cstdint>
 #include <cstring>
 
-TEST(ml_layouts_match_the_plugin) {
-  using namespace aalto2mod::ml;
-  CHECK_EQ(sizeof(Value), size_t{64});
-  CHECK_EQ(sizeof(Path), size_t{128});
-  CHECK_EQ(sizeof(NamedValue), size_t{192});
-  CHECK_EQ(offsetof(Value, dataPtr), size_t{48});
-  CHECK_EQ(offsetof(Value, type), size_t{56});
-  CHECK_EQ(offsetof(Value, sizeInBytes), size_t{60});
-  CHECK_EQ(offsetof(Path, size), size_t{120});
-  CHECK_EQ(offsetof(Path, copy), size_t{121});
+TEST(ml_layouts_match_the_plugin)
+{
+    using namespace aalto2mod::ml;
+    CHECK_EQ(sizeof(Value), size_t{64});
+    CHECK_EQ(sizeof(Path), size_t{128});
+    CHECK_EQ(sizeof(NamedValue), size_t{192});
+    CHECK_EQ(offsetof(Value, dataPtr), size_t{48});
+    CHECK_EQ(offsetof(Value, type), size_t{56});
+    CHECK_EQ(offsetof(Value, sizeInBytes), size_t{60});
+    CHECK_EQ(offsetof(Path, size), size_t{120});
+    CHECK_EQ(offsetof(Path, copy), size_t{121});
 }
 
-TEST(makePath_hashes_segments_like_the_plugin) {
-  using namespace aalto2mod::ml;
-  const Path oscFm = makePath("osc/fm");
-  CHECK_EQ(oscFm.elements[0], uint64_t{0x19feb01921c2125cull});  // "osc"
-  CHECK_EQ(oscFm.elements[1], uint64_t{0x08985707b541cfdcull});  // "fm"
-  CHECK_EQ(oscFm.size, uint8_t{2});
-  CHECK_EQ(oscFm.copy, false);
-  // The other segment hashes the plan pinned against the plugin.
-  CHECK_EQ(makePath("osc/am").elements[1], uint64_t{0x089c3707b5458253ull});
-  CHECK_EQ(makePath("osc/timbre_mod").elements[1], uint64_t{0x70f2598c2d72dd1full});
+TEST(makePath_hashes_segments_like_the_plugin)
+{
+    using namespace aalto2mod::ml;
+    const Path oscFm = makePath("osc/fm");
+    CHECK_EQ(oscFm.elements[0], uint64_t{0x19feb01921c2125cull}); // "osc"
+    CHECK_EQ(oscFm.elements[1], uint64_t{0x08985707b541cfdcull}); // "fm"
+    CHECK_EQ(oscFm.size, uint8_t{2});
+    CHECK_EQ(oscFm.copy, false);
+    // The other segment hashes the plan pinned against the plugin.
+    CHECK_EQ(makePath("osc/am").elements[1], uint64_t{0x089c3707b5458253ull});
+    CHECK_EQ(makePath("osc/timbre_mod").elements[1], uint64_t{0x70f2598c2d72dd1full});
 }
 
-TEST(Vec2_lays_out_vptr_x_y_like_the_plugin) {
-  using namespace aalto2mod::ml;
-  // The plugin's ml::Vec2 is 24 bytes and polymorphic: the vptr at +0, x at +8, y at
-  // +0xc, then eight bytes more.
-  CHECK_EQ(sizeof(Vec2), size_t{24});
-  CHECK_EQ(offsetof(Vec2, x), size_t{8});
-  CHECK_EQ(offsetof(Vec2, y), size_t{12});
+TEST(Vec2_lays_out_vptr_x_y_like_the_plugin)
+{
+    using namespace aalto2mod::ml;
+    // The plugin's ml::Vec2 is 24 bytes and polymorphic: the vptr at +0, x at +8, y at
+    // +0xc, then eight bytes more.
+    CHECK_EQ(sizeof(Vec2), size_t{24});
+    CHECK_EQ(offsetof(Vec2, x), size_t{8});
+    CHECK_EQ(offsetof(Vec2, y), size_t{12});
 }
 
-TEST(Vec2_carries_the_plugins_vptr_and_zeroes_its_last_eight_bytes) {
-  using namespace aalto2mod::ml;
-  const Vec2 pos(1.5f, 6.36f);
-  CHECK_EQ(sizeof(Vec2), size_t{24});
-  if (sizeof(Vec2) != 24) {
-    return;  // nothing below can be read from a smaller object
-  }
+TEST(Vec2_carries_the_plugins_vptr_and_zeroes_its_last_eight_bytes)
+{
+    using namespace aalto2mod::ml;
+    const Vec2 pos(1.5f, 6.36f);
+    CHECK_EQ(sizeof(Vec2), size_t{24});
+    if (sizeof(Vec2) != 24) {
+        return; // nothing below can be read from a smaller object
+    }
 
-  // The object byte for byte, as a call hands it to addControlLabel.
-  unsigned char bytes[24];
-  std::memcpy(bytes, &pos, sizeof bytes);
-  uint64_t vptr = 0;
-  std::memcpy(&vptr, bytes, sizeof vptr);
-  float x = 0.f;
-  float y = 0.f;
-  std::memcpy(&x, bytes + 8, sizeof x);
-  std::memcpy(&y, bytes + 12, sizeof y);
+    // The object byte for byte, as a call hands it to addControlLabel.
+    unsigned char bytes[24];
+    std::memcpy(bytes, &pos, sizeof bytes);
+    uint64_t vptr = 0;
+    std::memcpy(&vptr, bytes, sizeof vptr);
+    float x = 0.f;
+    float y = 0.f;
+    std::memcpy(&x, bytes + 8, sizeof x);
+    std::memcpy(&y, bytes + 12, sizeof y);
 
-  // __ZTVN2ml4Vec2E is at 0x486e48 and the vptr points past its two header words. No
-  // plugin is loaded here, so the address is the unslid one.
-  CHECK_EQ(vptr, uint64_t{0x486e58});
-  CHECK_EQ(x, 1.5f);
-  CHECK_EQ(y, 6.36f);
-  // The last eight bytes are zero, as makeInputWidgets leaves them before a label call.
-  uint64_t tail = 1;
-  std::memcpy(&tail, bytes + 16, sizeof tail);
-  CHECK_EQ(tail, uint64_t{0});
+    // __ZTVN2ml4Vec2E is at 0x486e48 and the vptr points past its two header words. No
+    // plugin is loaded here, so the address is the unslid one.
+    CHECK_EQ(vptr, uint64_t{0x486e58});
+    CHECK_EQ(x, 1.5f);
+    CHECK_EQ(y, 6.36f);
+    // The last eight bytes are zero, as makeInputWidgets leaves them before a label call.
+    uint64_t tail = 1;
+    std::memcpy(&tail, bytes + 16, sizeof tail);
+    CHECK_EQ(tail, uint64_t{0});
 
-  // A copy is the same 24 bytes, the vptr included.
-  const Vec2 copy(pos);
-  unsigned char copied[24];
-  std::memcpy(copied, &copy, sizeof copied);
-  CHECK(std::memcmp(bytes, copied, sizeof bytes) == 0);
+    // A copy is the same 24 bytes, the vptr included.
+    const Vec2 copy(pos);
+    unsigned char copied[24];
+    std::memcpy(copied, &copy, sizeof copied);
+    CHECK(std::memcmp(bytes, copied, sizeof bytes) == 0);
 }
 
-TEST(pluginApi_points_at_the_address_table) {
-  using namespace aalto2mod::ml;
-  const Api& api = pluginApi();
-  // The unit-test process has no plugin loaded, so pluginImageBase() is 0 and every
-  // entry is the unslid address from the address table itself.
-  CHECK_EQ(reinterpret_cast<uintptr_t>(api.runtimePath), uintptr_t{aalto2mod::b203::kFnRuntimePath});
-  CHECK_EQ(reinterpret_cast<uintptr_t>(api.valueFromCString), uintptr_t{aalto2mod::b203::kFnValueCtorCStr});
-  CHECK_EQ(reinterpret_cast<uintptr_t>(api.valueFromFloat), uintptr_t{aalto2mod::b203::kFnValueCtorFloat});
-  CHECK_EQ(reinterpret_cast<uintptr_t>(api.valueFromInt), uintptr_t{aalto2mod::b203::kFnValueCtorInt});
-  CHECK_EQ(reinterpret_cast<uintptr_t>(api.valueFromFloats), uintptr_t{aalto2mod::b203::kFnValueCtorFloatList});
-  CHECK_EQ(reinterpret_cast<uintptr_t>(api.valueDtor), uintptr_t{aalto2mod::b203::kFnValueDtor});
-  CHECK_EQ(reinterpret_cast<uintptr_t>(api.operatorNew), uintptr_t{aalto2mod::b203::kFnOperatorNew});
-  CHECK_EQ(reinterpret_cast<uintptr_t>(api.propertyTreeCtor), uintptr_t{aalto2mod::b203::kFnPropertyTreeCtor});
-  CHECK_EQ(reinterpret_cast<uintptr_t>(api.realFloatValueAtPath), uintptr_t{aalto2mod::b203::kFnRealFloatValueAtPath});
-  CHECK_EQ(reinterpret_cast<uintptr_t>(api.treeValueAt), uintptr_t{aalto2mod::b203::kFnTreeValueAt});
-  CHECK_EQ(reinterpret_cast<uintptr_t>(api.valueEq), uintptr_t{aalto2mod::b203::kFnValueEq});
-  CHECK_EQ(reinterpret_cast<uintptr_t>(api.addUniqueToggle), uintptr_t{aalto2mod::b203::kFnAddUniqueToggle});
-  CHECK_EQ(reinterpret_cast<uintptr_t>(api.addControlLabel), uintptr_t{aalto2mod::b203::kFnAddControlLabel});
+TEST(pluginApi_points_at_the_address_table)
+{
+    using namespace aalto2mod::ml;
+    const Api& api = pluginApi();
+    // The unit-test process has no plugin loaded, so pluginImageBase() is 0 and every
+    // entry is the unslid address from the address table itself.
+    CHECK_EQ(
+        reinterpret_cast<uintptr_t>(api.runtimePath), uintptr_t{aalto2mod::b203::kFnRuntimePath}
+    );
+    CHECK_EQ(
+        reinterpret_cast<uintptr_t>(api.valueFromCString),
+        uintptr_t{aalto2mod::b203::kFnValueCtorCStr}
+    );
+    CHECK_EQ(
+        reinterpret_cast<uintptr_t>(api.valueFromFloat),
+        uintptr_t{aalto2mod::b203::kFnValueCtorFloat}
+    );
+    CHECK_EQ(
+        reinterpret_cast<uintptr_t>(api.valueFromInt), uintptr_t{aalto2mod::b203::kFnValueCtorInt}
+    );
+    CHECK_EQ(
+        reinterpret_cast<uintptr_t>(api.valueFromFloats),
+        uintptr_t{aalto2mod::b203::kFnValueCtorFloatList}
+    );
+    CHECK_EQ(reinterpret_cast<uintptr_t>(api.valueDtor), uintptr_t{aalto2mod::b203::kFnValueDtor});
+    CHECK_EQ(
+        reinterpret_cast<uintptr_t>(api.operatorNew), uintptr_t{aalto2mod::b203::kFnOperatorNew}
+    );
+    CHECK_EQ(
+        reinterpret_cast<uintptr_t>(api.propertyTreeCtor),
+        uintptr_t{aalto2mod::b203::kFnPropertyTreeCtor}
+    );
+    CHECK_EQ(
+        reinterpret_cast<uintptr_t>(api.realFloatValueAtPath),
+        uintptr_t{aalto2mod::b203::kFnRealFloatValueAtPath}
+    );
+    CHECK_EQ(
+        reinterpret_cast<uintptr_t>(api.treeValueAt), uintptr_t{aalto2mod::b203::kFnTreeValueAt}
+    );
+    CHECK_EQ(reinterpret_cast<uintptr_t>(api.valueEq), uintptr_t{aalto2mod::b203::kFnValueEq});
+    CHECK_EQ(
+        reinterpret_cast<uintptr_t>(api.addUniqueToggle),
+        uintptr_t{aalto2mod::b203::kFnAddUniqueToggle}
+    );
+    CHECK_EQ(
+        reinterpret_cast<uintptr_t>(api.addControlLabel),
+        uintptr_t{aalto2mod::b203::kFnAddControlLabel}
+    );
 }

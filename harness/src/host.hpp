@@ -15,27 +15,30 @@
 namespace harness {
 
 struct ParamInfo {
-  uint32_t id;
-  std::string title;
-  double normalized, plain;
+    uint32_t id;
+    std::string title;
+    double normalized, plain;
 };
 
-class Plugin {                           // loads a VST3 bundle, never opens an editor
- public:
-  explicit Plugin(const std::string& bundle);  ~Plugin();
+class Plugin { // loads a VST3 bundle, never opens an editor
+public:
+    explicit Plugin(const std::string& bundle);
+    ~Plugin();
 
-  std::vector<ParamInfo> params() const;
-  void setPlain(uint32_t id, double v);  void setNormalized(uint32_t id, double v);
-  void prepare(double sampleRate, int blockSize);
-  void noteOn(int pitch, double velocity, int atFrame);
-  void process(int frames, float* stereoOut);
-  void saveState(const std::string& path);  void loadState(const std::string& path);
+    std::vector<ParamInfo> params() const;
+    void setPlain(uint32_t id, double v);
+    void setNormalized(uint32_t id, double v);
+    void prepare(double sampleRate, int blockSize);
+    void noteOn(int pitch, double velocity, int atFrame);
+    void process(int frames, float* stereoOut);
+    void saveState(const std::string& path);
+    void loadState(const std::string& path);
 
- private:
-  struct Impl;
-  std::unique_ptr<Impl> impl_;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
-}  // namespace harness
+} // namespace harness
 
-#endif  // HARNESS_HOST_HPP
+#endif // HARNESS_HOST_HPP

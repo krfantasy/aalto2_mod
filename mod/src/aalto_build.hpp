@@ -20,8 +20,7 @@ namespace aalto2mod::b203 {
 // copy could be loaded in one process, where only the modded one depends on
 // libaalto2mod.dylib.
 inline constexpr unsigned char kArm64Uuid[16] = {
-    0xe3, 0xbd, 0x93, 0x97, 0x3c, 0x95, 0x32, 0x6d,
-    0xb5, 0x81, 0x43, 0xe8, 0xdf, 0x26, 0xff, 0x70,
+    0xe3, 0xbd, 0x93, 0x97, 0x3c, 0x95, 0x32, 0x6d, 0xb5, 0x81, 0x43, 0xe8, 0xdf, 0x26, 0xff, 0x70,
 };
 
 // ---- Code cave and file layout --------------------------------------------------------------
@@ -40,14 +39,14 @@ inline constexpr uint32_t kFirstSectionAddr = 0x5f78;
 
 // AaltoSynth::AaltoSynth(): buildSynthParameters() has just filled the description
 // list at sp + 0xd8, and the loop that follows walks it from x19 to x20.
-inline constexpr uint32_t kSiteParams = 0x8450;  // ldp x19, x20, [sp, #0xd8]
+inline constexpr uint32_t kSiteParams = 0x8450; // ldp x19, x20, [sp, #0xd8]
 inline constexpr uint32_t kWordParams = 0xa94dd3f3;
 inline constexpr uint32_t kReturnParams = 0x8454;
 
 // AaltoSynth::processVoice(): the `this` argument of the oscillator call. The stock
 // code is this instruction, then two that put the 8-row input block (sp + 0x1d40)
 // into x1, then the call at 0x27c20.
-inline constexpr uint32_t kSiteVoice = 0x27c14;  // add x0, x19, #0x160
+inline constexpr uint32_t kSiteVoice = 0x27c14; // add x0, x19, #0x160
 inline constexpr uint32_t kWordVoice = 0x91058260;
 // The one return point that is not four bytes past its site: the hook's own block for
 // the oscillator goes into x1, so the stub resumes at the call itself and the stock
@@ -56,7 +55,7 @@ inline constexpr uint32_t kReturnVoice = 0x27c20;
 
 // AaltoOscillator::processCore(): after the first loop, where the phases are stored
 // back into the oscillator.
-inline constexpr uint32_t kSiteCoreTimbre = 0x17674c;  // stp w13, w12, [x21]
+inline constexpr uint32_t kSiteCoreTimbre = 0x17674c; // stp w13, w12, [x21]
 inline constexpr uint32_t kWordCoreTimbre = 0x290032ad;
 inline constexpr uint32_t kReturnCoreTimbre = 0x176750;
 
@@ -65,12 +64,12 @@ inline constexpr uint32_t kReturnCoreTimbre = 0x176750;
 // gate stage, 0x28668 to 0x28670:
 //     adrp x8, 0x2d2000 / add x8, x8, #0xca8 / ldp q0, q1, [x8, #0x40]
 // x19 is the voice at + kVoiceX19Offset, as from the prologue on.
-inline constexpr uint32_t kSiteTimbreMeter = 0x2866c;  // add x8, x8, #0xca8
+inline constexpr uint32_t kSiteTimbreMeter = 0x2866c; // add x8, x8, #0xca8
 inline constexpr uint32_t kWordTimbreMeter = 0x9132a108;
 inline constexpr uint32_t kReturnTimbreMeter = 0x28670;
 
 // AaltoOscillator::operator(): the instruction after the call to processCore.
-inline constexpr uint32_t kSiteAfterCore = 0x17a66c;  // mov w9, #0
+inline constexpr uint32_t kSiteAfterCore = 0x17a66c; // mov w9, #0
 inline constexpr uint32_t kWordAfterCore = 0x52800009;
 inline constexpr uint32_t kReturnAfterCore = 0x17a670;
 
@@ -81,7 +80,7 @@ inline constexpr uint32_t kReturnAfterCore = 0x17a670;
 // (0x689e8, 0x689ec) and never reassigns them. No branch in the slice leads into
 // 0x6b7dc–0x6b824: what follows the return point compares the canary, then restores
 // the frame and returns (0x6b7e0–0x6b824).
-inline constexpr uint32_t kSiteOscUi = 0x6b7dc;  // ldur x8, [x29, #-0xa8]
+inline constexpr uint32_t kSiteOscUi = 0x6b7dc; // ldur x8, [x29, #-0xa8]
 inline constexpr uint32_t kWordOscUi = 0xf85583a8;
 inline constexpr uint32_t kReturnOscUi = 0x6b7e0;
 
@@ -121,21 +120,21 @@ inline constexpr uint32_t kFnOperatorNew = 0x2cc194;
 
 // ---- ml:: object layouts --------------------------------------------------------------------
 
-inline constexpr uint32_t kValueSize = 64;  // sizeof(ml::Value)
+inline constexpr uint32_t kValueSize = 64; // sizeof(ml::Value)
 // ml::Value holds localData[48] first, then these three members.
 inline constexpr uint32_t kValueLocalDataSize = 48;
-inline constexpr uint32_t kValueDataPtrOffset = 48;  // dataPtr
-inline constexpr uint32_t kValueTypeOffset = 56;  // type
-inline constexpr uint32_t kValueSizeInBytesOffset = 60;  // sizeInBytes
+inline constexpr uint32_t kValueDataPtrOffset = 48;     // dataPtr
+inline constexpr uint32_t kValueTypeOffset = 56;        // type
+inline constexpr uint32_t kValueSizeInBytesOffset = 60; // sizeInBytes
 
-inline constexpr uint32_t kPathSize = 128;  // sizeof(ml::Path)
+inline constexpr uint32_t kPathSize = 128; // sizeof(ml::Path)
 // ml::Path holds elements[15], the FNV-1a hash of each segment, then these two.
 inline constexpr uint32_t kPathElementCount = 15;
-inline constexpr uint32_t kPathSizeOffset = 120;  // size
-inline constexpr uint32_t kPathCopyOffset = 121;  // copy
+inline constexpr uint32_t kPathSizeOffset = 120; // size
+inline constexpr uint32_t kPathCopyOffset = 121; // copy
 
 inline constexpr uint32_t kNamedValueSize = 192;  // a Path name, then a Value value
-inline constexpr uint32_t kPropertyTreeSize = 88;  // one Tree<ml::Value>
+inline constexpr uint32_t kPropertyTreeSize = 88; // one Tree<ml::Value>
 
 // A Tree is its own root node: a std::map, then the value.
 inline constexpr uint32_t kTreeMapSize = 24;
@@ -186,29 +185,29 @@ inline constexpr uint32_t kNodeLeftOffset = 0;
 inline constexpr uint32_t kNodeRightOffset = 8;
 inline constexpr uint32_t kNodeParentOffset = 0x10;
 inline constexpr uint32_t kNodeKeyOffset = 0x20;
-inline constexpr uint32_t kNodeChildTreeOffset = 0x28;  // a Tree, so its value is at +0x40
+inline constexpr uint32_t kNodeChildTreeOffset = 0x28; // a Tree, so its value is at +0x40
 inline constexpr uint32_t kNodeValueOffset = 0x40;
 
 // ---- AaltoSynth and its voices --------------------------------------------------------------
 
-inline constexpr uint32_t kSynthParamStore = 0x28;  // AaltoSynth -> its ParameterStore
+inline constexpr uint32_t kSynthParamStore = 0x28; // AaltoSynth -> its ParameterStore
 // AaltoSynth -> the real-value tree (ParameterStore + 0xd0).
 inline constexpr uint32_t kSynthRealTreeOffset = 0xf8;
-inline constexpr uint32_t kVoiceStride = 0x4660;  // voice k is at synth + k * kVoiceStride
-inline constexpr uint32_t kVoiceOscillatorOffset = 0x4b0;  // Voice -> its oscillator
+inline constexpr uint32_t kVoiceStride = 0x4660;          // voice k is at synth + k * kVoiceStride
+inline constexpr uint32_t kVoiceOscillatorOffset = 0x4b0; // Voice -> its oscillator
 
 // ---- AaltoOscillator::processCore -----------------------------------------------------------
 // x0 = this, x1…x7 = in1…in7. The other three arguments are on the stack behind the
 // frame pointer fp, which is sp at entry minus 0x10.
 
-inline constexpr uint32_t kCoreStackIn8 = 0x10;  // [fp + 0x10]
-inline constexpr uint32_t kCoreStackIn9 = 0x18;  // [fp + 0x18]
-inline constexpr uint32_t kCoreStackOut = 0x20;  // [fp + 0x20]: keeps the modulator
+inline constexpr uint32_t kCoreStackIn8 = 0x10; // [fp + 0x10]
+inline constexpr uint32_t kCoreStackIn9 = 0x18; // [fp + 0x18]
+inline constexpr uint32_t kCoreStackOut = 0x20; // [fp + 0x20]: keeps the modulator
 
 // ---- AaltoOscillator::operator(), at the after-core hook -------------------------------------
 // Where the half-block buffers lie relative to sp.
 
-inline constexpr uint32_t kOscFrameCarrier = 0x1560;  // x8: receives the carrier
+inline constexpr uint32_t kOscFrameCarrier = 0x1560; // x8: receives the carrier
 inline constexpr uint32_t kOscFrameIn1 = 0x1460;
 inline constexpr uint32_t kOscFrameIn2 = 0x1260;
 inline constexpr uint32_t kOscFrameIn3 = 0x1160;
@@ -223,10 +222,10 @@ inline constexpr uint32_t kOscFrameOutPointer = 0x4d0;
 
 // ---- AaltoSynth::processVoice ----------------------------------------------------------------
 
-inline constexpr uint32_t kVoiceOscRows = 0x1d40;  // 8-row input: sp + 0x1d40 + 0x100 * k
-inline constexpr uint32_t kVoiceRowStride = 0x100;  // one row: 64 floats
-inline constexpr uint32_t kVoiceOscRowCount = 8;     // the rows of that input block
-inline constexpr uint32_t kProcessVoiceOscFromX19 = 0x160;  // the oscillator is x19 + 0x160
+inline constexpr uint32_t kVoiceOscRows = 0x1d40;          // 8-row input: sp + 0x1d40 + 0x100 * k
+inline constexpr uint32_t kVoiceRowStride = 0x100;         // one row: 64 floats
+inline constexpr uint32_t kVoiceOscRowCount = 8;           // the rows of that input block
+inline constexpr uint32_t kProcessVoiceOscFromX19 = 0x160; // the oscillator is x19 + 0x160
 
 // The oscillator reads the block it is called with through one pointer, from x1, with
 // 128-bit loads at multiples of 16 bytes, and only at the top of its call
@@ -250,22 +249,22 @@ inline constexpr uint32_t kOscInputAlign = 16;
 // 0x28174, the index row's least beside the timbre row's, and `str s27, [x19, x9]` with
 // x9 = 0x45c0 at 0x2817c. Timbre, osc/timbre, is entry 38 of the table.
 
-inline constexpr uint32_t kVoiceX19Offset = 0x350;  // x19 is the voice at this offset
-inline constexpr uint32_t kVoiceMeterCount = 73;    // one slot per entry of the plugin's table
+inline constexpr uint32_t kVoiceX19Offset = 0x350; // x19 is the voice at this offset
+inline constexpr uint32_t kVoiceMeterCount = 73;   // one slot per entry of the plugin's table
 inline constexpr uint32_t kVoiceMeterLeastFromX19 = 0x4404;
 inline constexpr uint32_t kVoiceMeterGreatestFromX19 = 0x4528;
-inline constexpr uint32_t kMeterIndexTimbre = 38;  // osc/timbre in the plugin's table
+inline constexpr uint32_t kMeterIndexTimbre = 38; // osc/timbre in the plugin's table
 inline constexpr uint32_t kVoiceMeterTimbreLeastFromX19 =
-    kVoiceMeterLeastFromX19 + 4 * kMeterIndexTimbre;  // 0x449c
+    kVoiceMeterLeastFromX19 + 4 * kMeterIndexTimbre; // 0x449c
 inline constexpr uint32_t kVoiceMeterTimbreGreatestFromX19 =
-    kVoiceMeterGreatestFromX19 + 4 * kMeterIndexTimbre;  // 0x45c0
+    kVoiceMeterGreatestFromX19 + 4 * kMeterIndexTimbre; // 0x45c0
 
 // The byte that says whether the pass ran in a call. Unlike the rows it is addressed
 // from the voice's start, x19 − kVoiceX19Offset: the prologue copies the synthesizer's
 // byte at + 0x1fc into the voice there (0x22244, `strb w8, [x20, x9]` with x9 = 0x499c
 // at 0x22258), and the pass is skipped while its bit 0 is clear (`ldrb w8, [x20, x28]`
 // with x28 = 0x499c at 0x27d14, 0x27d24).
-inline constexpr uint32_t kVoiceEditorVisible = 0x499c;  // from the voice's start
+inline constexpr uint32_t kVoiceEditorVisible = 0x499c; // from the voice's start
 
 // ---- AaltoSynthView -------------------------------------------------------------------------
 
@@ -287,12 +286,12 @@ inline constexpr uint32_t kWidgetPropertyTreeOffset = 8;
 // grid cells. The first two are not the size of a grid cell: the call sites store them
 // as the bounds' width and height unchanged (0x5bf0c, 0x5bf10), which measures as
 // 0.46 and 0.424 for every stock toggle (docs/ui-geometry.md).
-inline constexpr uint32_t kViewToggleBoundsW = 0x1020;  // float
-inline constexpr uint32_t kViewToggleBoundsH = 0x1024;  // float
-inline constexpr uint32_t kViewToggleSize = 0x1028;     // float: `size` of a stock toggle
+inline constexpr uint32_t kViewToggleBoundsW = 0x1020; // float
+inline constexpr uint32_t kViewToggleBoundsH = 0x1024; // float
+inline constexpr uint32_t kViewToggleSize = 0x1028;    // float: `size` of a stock toggle
 // The size of a label made by addControlLabel, and what is added to its position
 // (0x5955c, 0x59564): its bounds are {pos + offset - size / 2, size}.
-inline constexpr uint32_t kViewLabelSize = 0xe98;    // two floats: width, height
-inline constexpr uint32_t kViewLabelOffset = 0xeb0;  // two floats: x, y
+inline constexpr uint32_t kViewLabelSize = 0xe98;   // two floats: width, height
+inline constexpr uint32_t kViewLabelOffset = 0xeb0; // two floats: x, y
 
-}  // namespace aalto2mod::b203
+} // namespace aalto2mod::b203

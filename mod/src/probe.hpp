@@ -19,9 +19,9 @@ namespace aalto2mod::probe {
 
 // Buffer names the dumps write, in one flat namespace: the core call writes
 // "carrier", "mod" and "in1"…"in9"; the voice hook writes "row0"…"row7".
-inline constexpr size_t kCoreBufferCount = 11;  // carrier, mod, in1..in9
-inline constexpr size_t kRowCount = 8;          // row0..row7
-inline constexpr size_t kFrameSize = 64;        // floats per dumped buffer
+inline constexpr size_t kCoreBufferCount = 11; // carrier, mod, in1..in9
+inline constexpr size_t kRowCount = 8;         // row0..row7
+inline constexpr size_t kFrameSize = 64;       // floats per dumped buffer
 
 // Reads AALTO2MOD_PROBE_DIR, AALTO2MOD_PROBE_CALLS (default "1:6") and
 // AALTO2MOD_PROBE_BUFFERS (default "all") and stores them. Called once, from the
@@ -40,7 +40,6 @@ void dumpVoice(const void* rows, float index);
 // buffers that are on (carrier, mod and in1..in9 from `frameSp`'s fixed offsets),
 // and one "core <n> <index>" line in index_param.txt. The counter counts every
 // processCore call from the first: four voices per host block, two calls each.
-void dumpCore(const void* frameSp, const float* carrier, const float* mod,
-              float index);
+void dumpCore(const void* frameSp, const float* carrier, const float* mod, float index);
 
-}  // namespace aalto2mod::probe
+} // namespace aalto2mod::probe

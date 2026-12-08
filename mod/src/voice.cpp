@@ -28,24 +28,26 @@
 // the plugin laid it out. processVoice fills the rows anew on every call, so the copy
 // is made on every call too.
 
-extern "C" const float* aalto2mod_on_voice_oscillator(const void* osc, const void* synth,
-                                                     const float* rows);
+extern "C" const float*
+aalto2mod_on_voice_oscillator(const void* osc, const void* synth, const float* rows);
 
 namespace aalto2mod {
 
-const float* onVoiceOscillator(const void* osc, const void* synth, const float* rows) {
-  OscState& st = stateFor(osc);
-  refreshOscState(st, synth);
-  const float* const block = gatedInput(st, rows);
-  // After the gate, so the dump shows the rows as the oscillator receives them. The
-  // index written to index_param.txt stays the store's: the knob, not the gated row.
-  probe::dumpVoice(block, st.index);
-  return block;
+const float* onVoiceOscillator(const void* osc, const void* synth, const float* rows)
+{
+    OscState& st = stateFor(osc);
+    refreshOscState(st, synth);
+    const float* const block = gatedInput(st, rows);
+    // After the gate, so the dump shows the rows as the oscillator receives them. The
+    // index written to index_param.txt stays the store's: the knob, not the gated row.
+    probe::dumpVoice(block, st.index);
+    return block;
 }
 
-}  // namespace aalto2mod
+} // namespace aalto2mod
 
-extern "C" const float* aalto2mod_on_voice_oscillator(const void* osc, const void* synth,
-                                                     const float* rows) {
-  return aalto2mod::onVoiceOscillator(osc, synth, rows);
+extern "C" const float*
+aalto2mod_on_voice_oscillator(const void* osc, const void* synth, const float* rows)
+{
+    return aalto2mod::onVoiceOscillator(osc, synth, rows);
 }

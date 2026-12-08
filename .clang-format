@@ -1,0 +1,96 @@
+---
+# --- Modern C++ Standard ---
+# Tells clang-format to parse C++23/C++26 syntax (like deducing 'this', pack indexing, etc.)
+Standard: Latest
+
+ColumnLimit: 100
+
+# --- Basic Indentation ---
+IndentWidth: 4
+TabWidth: 4
+ContinuationIndentWidth: 4
+ObjCBlockIndentWidth: 4
+UseTab: Never
+MaxEmptyLinesToKeep: 2 # two empty lines between namespaces or classes, provides better vertical readablity
+
+# --- Custom Brace Wrapping (Stroustrup + Explicit Else/Catch) ---
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true
+  BeforeElse: true
+  BeforeCatch: true
+  AfterControlStatement: Never
+  AfterClass: false
+  AfterStruct: false
+  AfterEnum: false
+  AfterNamespace: false
+  AfterUnion: false
+  BeforeLambdaBody: false
+  BeforeWhile: false
+  IndentBraces: false
+
+# --- C++20 / C++23 Concepts & Requires Clauses ---
+# Stroustrup style typically puts 'requires' on its own line and indents the expressions
+RequiresClausePosition: OwnLine
+IndentRequiresClause: true
+RequiresExpressionIndentation: Keyword
+BreakBeforeConceptDeclarations: Always
+
+# --- C++ Attributes (e.g., [[nodiscard]], [[assume]]) ---
+# Prevents clang-format from weirdly breaking lines around modern attributes
+BreakAfterAttributes: Leave
+
+# --- Syntactic Offsets ---
+NamespaceIndentation: None
+IndentExternBlock: NoIndent
+IndentPPDirectives: None
+IndentCaseLabels: true
+IndentCaseBlocks: false
+
+# --- Class & OOP Formatting (Updated for Clang 22) ---
+AccessModifierOffset: -4
+ConstructorInitializerIndentWidth: 4
+# MODERN CLANG FIX: Replaces the deprecated BreakConstructorInitializers
+PackConstructorInitializers: NextLine
+EmptyLineBeforeAccessModifier: LogicalBlock
+
+# --- Lambdas & Templates ---
+LambdaBodyIndentation: Signature
+BreakTemplateDeclarations: MultiLine
+
+# --- Modern Clang-Format 22 Bracket Alignment ---
+# Replaces the deprecated 'BlockIndent' enum by explicitly forcing
+# breaks after open brackets and before close brackets.
+AlignAfterOpenBracket: true
+BreakAfterOpenBracketFunction: true
+BreakBeforeCloseBracketFunction: true
+BreakAfterOpenBracketBracedList: true
+BreakBeforeCloseBracketBracedList: true
+BreakAfterOpenBracketIf: true
+BreakBeforeCloseBracketIf: true
+BreakAfterOpenBracketLoop: true
+BreakBeforeCloseBracketLoop: true
+BreakAfterOpenBracketSwitch: true
+BreakBeforeCloseBracketSwitch: true
+
+# --- Uniform & Designated Initialization ---
+Cpp11BracedListStyle: FunctionCall
+# Ensures designated initializers (.field = value) align cleanly in C++20+
+AlignConsecutiveDeclarations: None
+AlignConsecutiveAssignments: None
+
+# --- Cleanups & Single-Line Rules ---
+SpaceInEmptyParentheses: false
+
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortLambdasOnASingleLine: All
+
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+
+# Pointers and References (Strict left alignment)
+PointerAlignment: Left
+ReferenceAlignment: Left
+QualifierAlignment: Left
+...

@@ -14,9 +14,9 @@ namespace aalto2mod {
 // std::vector<std::unique_ptr<ml::PropertyTree>>; only its three pointers matter
 // here, and the plugin code after the hook reads them raw.
 struct RawVector {
-  void** begin;
-  void** end;
-  void** cap;
+    void** begin;
+    void** end;
+    void** cap;
 };
 
 // How many properties one toggle parameter is described by.
@@ -31,8 +31,10 @@ constexpr size_t kDescriptionValueCount = 4;
 // caller destroys them with api.valueDtor once the tree has copied them, through the
 // object that holds them — never through a bitwise copy, whose dataPtr still points at
 // the original (see addModParamDescriptions).
-void makeDescription(const ml::Api& api, std::array<ml::NamedValue, kDescriptionValueCount>& values,
-                     const char* name, float realDefault);
+void makeDescription(
+    const ml::Api& api, std::array<ml::NamedValue, kDescriptionValueCount>& values,
+    const char* name, float realDefault
+);
 
 // Pushes `tree` at the end of `vector`, growing it the way libc++'s vector does:
 // ::operator new for the new buffer and ::operator delete for the old one, capacity
@@ -44,7 +46,7 @@ void appendDescription(RawVector& vector, void* tree);
 // initialized by propertyTreeCtor, owned by the vector's unique_ptrs afterwards.
 void addModParamDescriptions(const ml::Api& api, RawVector* list);
 
-}  // namespace aalto2mod
+} // namespace aalto2mod
 
 // The params hook entry, called from aalto2mod_stub_ctor with the address of the
 // description vector in the plugin constructor's frame. It may allocate and log: it

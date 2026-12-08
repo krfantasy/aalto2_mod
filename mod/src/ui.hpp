@@ -32,7 +32,7 @@ using LogSink = std::function<void(const std::string&)>;
 // The rectangle makeOscWidgets received, without the vptr of the plugin's 24-byte
 // ml::Rect. The four numbers are in grid cells.
 struct SectionRect {
-  float x, y, w, h;
+    float x, y, w, h;
 };
 
 SectionRect readSectionRect(const void* rect);
@@ -43,10 +43,10 @@ SectionRect readSectionRect(const void* rect);
 // The end node is the second word itself: its address is tree + 8, it is the root's
 // parent, and its own word is the root.
 struct WidgetTree {
-  const void* begin;   // the first node in key order, or the end node while empty
-  const void* root;    // the end node's word
-  uint64_t size;       // the node count
-  const void* value;   // unused at the top of a collection
+    const void* begin; // the first node in key order, or the end node while empty
+    const void* root;  // the end node's word
+    uint64_t size;     // the node count
+    const void* value; // unused at the top of a collection
 };
 
 // A node of that tree. Its three std::map links come first, then the key and, at
@@ -54,15 +54,15 @@ struct WidgetTree {
 // unique_ptr: null for a node whose name has more than one segment left, whose widgets
 // are one level down.
 struct WidgetNode {
-  const WidgetNode* left;
-  const WidgetNode* right;
-  const WidgetNode* parent;
-  const void* colour;
-  uint64_t key;
-  const void* childTreeBegin;
-  const void* childTreeEnd;
-  uint64_t childTreeSize;
-  const void* widget;
+    const WidgetNode* left;
+    const WidgetNode* right;
+    const WidgetNode* parent;
+    const void* colour;
+    uint64_t key;
+    const void* childTreeBegin;
+    const void* childTreeEnd;
+    uint64_t childTreeSize;
+    const void* widget;
 };
 
 static_assert(sizeof(WidgetTree) == b203::kTreeBytes);
@@ -76,34 +76,36 @@ static_assert(offsetof(WidgetNode, right) == b203::kNodeRightOffset);
 static_assert(offsetof(WidgetNode, parent) == b203::kNodeParentOffset);
 static_assert(offsetof(WidgetNode, key) == b203::kNodeKeyOffset);
 static_assert(offsetof(WidgetNode, childTreeBegin) == b203::kNodeChildTreeOffset);
-static_assert(offsetof(WidgetNode, childTreeEnd) ==
-              b203::kNodeChildTreeOffset + b203::kTreeEndNodeOffset);
+static_assert(
+    offsetof(WidgetNode, childTreeEnd) == b203::kNodeChildTreeOffset + b203::kTreeEndNodeOffset
+);
 static_assert(offsetof(WidgetNode, widget) == b203::kNodeValueOffset);
 
 // The node after `node` in key order. The end node comes back once `node` is the last
 // one: the root's parent is the end node, whose word is the root, so the climb stops
 // at the root as it does at any left child.
-inline const WidgetNode* nextWidgetNode(const WidgetNode* node) {
-  if (node->right != nullptr) {
-    const WidgetNode* leftmost = node->right;
-    while (leftmost->left != nullptr) {
-      leftmost = leftmost->left;
+inline const WidgetNode* nextWidgetNode(const WidgetNode* node)
+{
+    if (node->right != nullptr) {
+        const WidgetNode* leftmost = node->right;
+        while (leftmost->left != nullptr) {
+            leftmost = leftmost->left;
+        }
+        return leftmost;
     }
-    return leftmost;
-  }
-  const WidgetNode* parent = node->parent;
-  while (parent != nullptr && parent->left != node) {
-    node = parent;
-    parent = node->parent;
-  }
-  return parent;
+    const WidgetNode* parent = node->parent;
+    while (parent != nullptr && parent->left != node) {
+        node = parent;
+        parent = node->parent;
+    }
+    return parent;
 }
 
 // What a walk stepped through, and the node count the tree claims for itself. The two
 // agree once the end node was reached.
 struct WidgetWalk {
-  size_t nodes;
-  uint64_t treeSize;
+    size_t nodes;
+    uint64_t treeSize;
 };
 
 // Calls visit(widget), in key order, for every node of `collection` that holds a widget,
@@ -113,23 +115,24 @@ struct WidgetWalk {
 // on the steps only: inside one step, the descent to the leftmost node and the climb up
 // from a parent follow the tree's pointers as far as those go, without a limit of
 // their own.
-template <class Visitor>
-WidgetWalk forEachWidget(const void* collection, Visitor&& visit) {
-  const auto* const* slot = static_cast<const WidgetTree* const*>(collection);
-  const WidgetTree* tree = *slot;
-  if (tree == nullptr) {
-    return {0, 0};
-  }
-  const auto* end = reinterpret_cast<const WidgetNode*>(&tree->root);
-  const auto* node = static_cast<const WidgetNode*>(tree->begin);
-  size_t nodes = 0;
-  for (; node != nullptr && node != end && nodes < tree->size;
-       node = nextWidgetNode(node), ++nodes) {
-    if (node->widget != nullptr) {
-      visit(node->widget);
+template <class Visitor> WidgetWalk forEachWidget(const void* collection, Visitor&& visit)
+{
+    const auto* const* slot = static_cast<const WidgetTree* const*>(collection);
+    const WidgetTree* tree = *slot;
+    if (tree == nullptr) {
+        return {0, 0};
     }
-  }
-  return {nodes, tree->size};
+    const auto* end = reinterpret_cast<const WidgetNode*>(&tree->root);
+    const auto* node = static_cast<const WidgetNode*>(tree->begin);
+    size_t nodes = 0;
+    for (
+        ; node != nullptr && node != end && nodes < tree->size; node = nextWidgetNode(node), ++nodes
+    ) {
+        if (node->widget != nullptr) {
+            visit(node->widget);
+        }
+    }
+    return {nodes, tree->size};
 }
 
 // ---- the properties of a widget -------------------------------------------------------------
@@ -141,8 +144,9 @@ const ml::Value* widgetProperty(const ml::Api& api, const void* widget, const ch
 
 // True when the property is a float, or a float array of exactly `count` floats. Only
 // then is anything written to `out`.
-bool widgetFloats(const ml::Api& api, const void* widget, const char* name, float* out,
-                  size_t count);
+bool widgetFloats(
+    const ml::Api& api, const void* widget, const char* name, float* out, size_t count
+);
 
 // True when the property is a text. `text` then holds a copy of it, read through
 // dataPtr and never past the byte count the Value names.
@@ -174,8 +178,9 @@ bool uiProbeEnabled();
 // widget with a text in the collection at *(view + 8) + 0x218 and one per widget with a
 // param in the one at + 0x210, each collection followed by a count: how many of its
 // widgets were written, how many nodes were walked and how many the tree claims.
-void logOscPanelGeometry(const ml::Api& api, const void* view, const void* rect,
-                         const LogSink& log);
+void logOscPanelGeometry(
+    const ml::Api& api, const void* view, const void* rect, const LogSink& log
+);
 
 // ---- the FM, AM and timbre toggles -----------------------------------------------------------
 
@@ -189,10 +194,10 @@ constexpr size_t kToggleValueCount = 5;
 // The values are built in the storage given and never moved: an inline Value's dataPtr
 // points at the Value itself. The caller destroys them with api.valueDtor once the
 // plugin has copied them, through the object that holds them.
-void makeToggleValues(const ml::Api& api,
-                      std::array<ml::NamedValue, kToggleValueCount>& values,
-                      const Rect& bounds, float size, const char* color,
-                      const char* indicator, const char* param);
+void makeToggleValues(
+    const ml::Api& api, std::array<ml::NamedValue, kToggleValueCount>& values, const Rect& bounds,
+    float size, const char* color, const char* indicator, const char* param
+);
 
 // Adds the three toggles and their labels to the panel, one after the other from left
 // to right. Each toggle goes through api.addUniqueToggle to the collection at
@@ -208,10 +213,9 @@ void addOscToggles(const ml::Api& api, void* view, const void* lev, const LogSin
 // What the osc-ui hook does, in order: the probe's lines, then the toggles. Each step
 // is on its own: when one throws, one line names it and the other still runs. Nothing
 // a step throws gets past this function.
-void logOscPanelAndAddToggles(const ml::Api& api, void* view, const void* lev,
-                              const LogSink& log);
+void logOscPanelAndAddToggles(const ml::Api& api, void* view, const void* lev, const LogSink& log);
 
-}  // namespace aalto2mod
+} // namespace aalto2mod
 
 // The osc-ui hook entry, called from aalto2mod_stub_osc_ui with the view and the
 // rectangle of the oscillator section, where makeOscWidgets returns. It may allocate
