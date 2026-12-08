@@ -18,6 +18,8 @@
 #include "dsp.hpp"
 #include "ml_types.hpp"
 
+#include "aalto_build.hpp"
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -26,6 +28,12 @@
 #include <mach/mach_time.h>
 
 namespace aalto2mod {
+
+// The oscillator's input block: eight rows of 64 floats, as processVoice lays it out
+// (b203::kVoiceOscRows) and as the oscillator's call takes it through one pointer.
+inline constexpr size_t kOscInputRows = b203::kVoiceOscRowCount;
+inline constexpr size_t kOscInputRowFloats = b203::kVoiceRowStride / sizeof(float);
+inline constexpr size_t kOscInputFloats = kOscInputRows * kOscInputRowFloats;
 
 // One table entry, and the per-oscillator state the routes are built on. Plain and
 // trivially constructible: the table is zero-initialised static storage, and an entry
@@ -37,6 +45,10 @@ struct OscState {
   float fm, am, timbreMod, index;  // the owner's knob values, refreshed every block
   Smoother amSmoother;             // the AM crossfade factor, carried from core call to core call
   Smoother tmSmoother;             // the timbre route's crossfade factor, likewise
+  // The block the oscillator is called with while its FM gate is closed (gatedInput
+  // below): its input block with the index row at zero. One per oscillator, so voices
+  // gated on parallel threads never write into the same block.
+  alignas(b203::kOscInputAlign) float gatedBlock[kOscInputFloats];
 };
 static_assert(std::is_trivially_constructible_v<OscState>);
 static_assert(std::is_trivially_copyable_v<OscState>);
@@ -139,32 +151,47 @@ inline void refreshOscState(OscState& st, const void* synth) {
 // the carrier's pitch. Depends on fm alone: fm below one half closes the gate.
 bool fmGateCloses(const OscState& st);
 
-// Cuts the mod index off from the oscillator when the gate closes. The index knob
-// reaches the oscillator only through one of its eight input rows, `rows` being the
-// first of them as processVoice laid them out, so this sets the 64 floats of row
-// kRowIndex to zero and touches nothing else.
+// The block the oscillator is to be called with in place of its input block `rows`: the
+// eight rows as processVoice laid them out, of which row kRowIndex is the mod index.
 //
-// What a step on that row does to the sound is the plugin's own. Measured at the
-// full index knob: when the gate closes mid-note the modulation fades out over about
-// 20 ms, and when it opens the modulation is back within about 2 ms. Moving the index
-// knob itself takes about 25 ms to get 95 % of the way, on either edge. The gate does
-// not go through that ramp: the knob's value in the store is already at its target
-// when the toggle moves. Either way the waveform never steps: no jump between two
-// samples larger than the ones the FM sound makes anyway (tools/test_dsp.py, the FM
-// toggle edges). A row zeroed from the start behaves exactly like an index of zero
-// (the FM-off render is bit-identical to it).
+// While the gate is open that is `rows` itself, and nothing is written anywhere.
 //
-// With the gate open, or when `rows` is null, nothing is written. The entry is never
-// modified: the AM and timbre routes keep reading the index from it.
+// While the gate is closed it is the entry's own gatedBlock: `rows` copied, with row
+// kRowIndex set to zero and nothing else changed. `rows` itself is never written, and
+// that is the point of the copy. The block is the plugin's own, on processVoice's
+// stack, and the plugin reads it once more after the oscillator call: while the editor
+// is open, a min/max pass over the eight rows (0x27d28–0x28264) stores the least and
+// the greatest value of each row in the voice, and the index row's pair is what the mod
+// index knob's meter is drawn from, the needle that follows whatever is modulating the
+// knob. Zeroing the row in that block cut the modulation off from the oscillator and
+// from the meter together, so with FM off the needle stood still. The oscillator
+// cannot tell the two apart: it copies the block it is called with into its own frame
+// at the top of its call (0x177e58–0x17822c) and never writes to it.
+//
+// What a zero index row does to the sound is the plugin's own. Measured at the full
+// index knob: when the gate closes mid-note the modulation fades out over about 20 ms,
+// and when it opens the modulation is back within about 2 ms. Moving the index knob
+// itself takes about 25 ms to get 95 % of the way, on either edge. The gate does not
+// go through that ramp: the knob's value in the store is already at its target when the
+// toggle moves. Either way the waveform never steps: no jump between two samples larger
+// than the ones the FM sound makes anyway (tools/test_dsp.py, the FM toggle edges). A
+// zero index row behaves exactly like an index of zero (the FM-off render is
+// bit-identical to it).
+//
+// The copy is made on every call while the gate is closed, because processVoice fills
+// the rows anew before each one. It is 2 KB, aligned as the oscillator's loads need
+// (b203::kOscInputAlign). A null `rows` comes back as it is, whatever the toggle. The
+// other values of the entry are never modified: the AM and timbre routes keep reading
+// the index from them.
 // No allocation, no lock, no log, no throw.
-void applyFmGate(const OscState& st, float* rows);
+const float* gatedInput(OscState& st, const float* rows);
 
-// The voice hook body: stateFor, refreshOscState, applyFmGate, then the probe dump of
-// the block's eight input rows, which is why the dump comes last: it shows the rows as
-// the oscillator will receive them. It is the only hook that claims an entry and the
-// only one that reads the clock. Called from aalto2mod_stub_voice, on the audio
-// thread.
-void onVoiceOscillator(const void* osc, const void* synth, float* rows);
+// The voice hook body: stateFor, refreshOscState, gatedInput, then the probe dump of
+// the eight rows of the block handed over, which is why the dump comes last: it shows
+// the rows as the oscillator will receive them. It is the only hook that claims an
+// entry and the only one that reads the clock. Returns the block the oscillator is to
+// be called with. Called from aalto2mod_stub_voice, on the audio thread.
+const float* onVoiceOscillator(const void* osc, const void* synth, const float* rows);
 
 // The after-core hook body: the probe dump, then the AM route. `carrier` is the
 // buffer the oscillator core just wrote its 64 carrier samples to, `in7` the seventh
@@ -199,6 +226,6 @@ void timbreMod(float* timbreArg, const float* mod, const void* osc);
 // and the two hooks after it look it up with lookupState and read or write it. A stub
 // that needs the oscillator passes it itself: x19 + 0x160 at the voice site, x22 at
 // the after-core site, x21 at the core-timbre site.
-// The FM gate has no site of its own: it rides on the voice hook (applyFmGate).
+// The FM gate has no site of its own: it rides on the voice hook (gatedInput).
 
 }  // namespace aalto2mod

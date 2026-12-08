@@ -44,10 +44,15 @@ inline constexpr uint32_t kSiteParams = 0x8450;  // ldp x19, x20, [sp, #0xd8]
 inline constexpr uint32_t kWordParams = 0xa94dd3f3;
 inline constexpr uint32_t kReturnParams = 0x8454;
 
-// AaltoSynth::processVoice(): the `this` argument of the oscillator call at 0x27c20.
+// AaltoSynth::processVoice(): the `this` argument of the oscillator call. The stock
+// code is this instruction, then two that put the 8-row input block (sp + 0x1d40)
+// into x1, then the call at 0x27c20.
 inline constexpr uint32_t kSiteVoice = 0x27c14;  // add x0, x19, #0x160
 inline constexpr uint32_t kWordVoice = 0x91058260;
-inline constexpr uint32_t kReturnVoice = 0x27c18;
+// The one return point that is not four bytes past its site: the hook's own block for
+// the oscillator goes into x1, so the stub resumes at the call itself and the stock
+// instructions that set x1 (0x27c18, 0x27c1c) never run.
+inline constexpr uint32_t kReturnVoice = 0x27c20;
 
 // AaltoOscillator::processCore(): after the first loop, where the phases are stored
 // back into the oscillator.
@@ -211,7 +216,14 @@ inline constexpr uint32_t kOscFrameOutPointer = 0x4d0;
 
 inline constexpr uint32_t kVoiceOscRows = 0x1d40;  // 8-row input: sp + 0x1d40 + 0x100 * k
 inline constexpr uint32_t kVoiceRowStride = 0x100;  // one row: 64 floats
+inline constexpr uint32_t kVoiceOscRowCount = 8;     // the rows of that input block
 inline constexpr uint32_t kProcessVoiceOscFromX19 = 0x160;  // the oscillator is x19 + 0x160
+
+// The oscillator reads the block it is called with through one pointer, from x1, with
+// 128-bit loads at multiples of 16 bytes, and only at the top of its call
+// (0x177e58–0x17822c): it copies all eight rows into its own frame and writes nothing
+// back. A block handed to it in place of the plugin's own has to be 16 bytes aligned.
+inline constexpr uint32_t kOscInputAlign = 16;
 
 // ---- AaltoSynthView -------------------------------------------------------------------------
 

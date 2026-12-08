@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 #include <mach/mach_time.h>
 
@@ -15,7 +16,8 @@ namespace aalto2mod {
 // The production table, and the window after which an entry of it is stale, in ticks
 // of mach_absolute_time(). Both are zero-initialised static storage: every slot starts
 // unclaimed, the window starts at 0, which means nothing is stale, and nothing here is
-// constructed or initialised at run time. The table is 10 KB.
+// constructed or initialised at run time. The table is 528 KB, 2 KB of it the gated
+// block of each entry.
 OscTable g_oscTable;
 std::atomic<uint64_t> g_staleTicks{0};
 
@@ -195,15 +197,16 @@ bool fmGateCloses(const OscState& st) {
   return st.fm < 0.5f;
 }
 
-void applyFmGate(const OscState& st, float* rows) {
+const float* gatedInput(OscState& st, const float* rows) {
   if (rows == nullptr || !fmGateCloses(st)) {
-    return;
+    return rows;
   }
-  constexpr size_t kRowFloats = b203::kVoiceRowStride / sizeof(float);
-  float* row = rows + static_cast<size_t>(kRowIndex) * kRowFloats;
-  for (size_t i = 0; i < kRowFloats; ++i) {
+  std::memcpy(st.gatedBlock, rows, sizeof st.gatedBlock);
+  float* row = st.gatedBlock + static_cast<size_t>(kRowIndex) * kOscInputRowFloats;
+  for (size_t i = 0; i < kOscInputRowFloats; ++i) {
     row[i] = 0.f;
   }
+  return st.gatedBlock;
 }
 
 }  // namespace aalto2mod

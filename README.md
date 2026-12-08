@@ -25,6 +25,10 @@ timbre routes change nothing.
   change nothing in the oscillator's buffers, whatever the patch is.
 - The three are real parameters: the host lists them under the names above, they are
   saved with the preset and they can be automated.
+- **The mod index knob's modulation display is the plugin's own**, whatever the toggles.
+  With an envelope or an LFO patched into the knob, the needle sweeps across the dial as
+  in the vendor's plugin, with FM off as with FM on. It shows what modulates the knob, so
+  it sweeps with all three toggles off as well.
 - **On the panel**: three small squares with the captions `am`, `timbre` and `fm`, from
   left to right, in the bottom row of the Complex Oscillator between the MODULATOR and
   CARRIER labels. The square is the control; clicking its caption does not toggle, as
@@ -176,14 +180,14 @@ holds for no other build.
   patched bundle signs both slices: in the x86_64 slice the signature and three header
   fields differ from the vendor's file.
 - **AM and timbre follow the mod index knob itself**, not what is patched into that
-  knob: an LFO into the mod index jack does not drive them in this version.
+  knob: an LFO into the mod index jack does not drive them in this version. The knob's
+  display does follow the patch, so with FM off the needle can sweep while their depth
+  stays where the knob is.
 - **AM at exactly a 1:1 ratio, in phase, gives a DC offset.** Carrier times modulator is
   a one-sided signal then (mean +0.100 at full depth, measured). Nothing removes it.
 - **The 8 ms crossfades are counted in oscillator-core samples** (96,000 per second), so
   they scale with the host's sample rate: about 8.7 ms at 44.1 kHz, 4 ms at 96 kHz. No
   click at any rate.
-- **With FM off the plugin's own modulation meter reads zero.** The index row is cut off
-  before the oscillator, and the meter reads that row.
 - **Switching timbre on in a held note makes a brief level swell** at full mod index:
   about +29 % for 10 ms. No click.
 - **One instance holds four entries of a table of 256.** An entry is reused once its

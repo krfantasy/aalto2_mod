@@ -5,7 +5,8 @@
 // The voice hook body. aalto2mod_stub_voice calls the extern "C" alias below, just
 // before the plugin's own call of AaltoOscillator::operator() in processVoice, with
 // the oscillator (`x19 + 0x160`, which is voice + 0x4b0), the synthesizer and the
-// 8-row input buffer of the block.
+// 8-row input buffer of the block. It returns the block the oscillator is to be called
+// with, and the stub hands that to the call in place of the plugin's own.
 //
 // Audio thread: no allocation, no lock, no log, no throw, and nothing initialised
 // here on the first call — the table is zero-initialised static storage claimed by
@@ -19,30 +20,32 @@
 // instances on parallel threads, so every value lives in the oscillator's own
 // entry: there is nothing process-wide to race on.
 //
-// The one thing this hook changes in the plugin's own data is the oscillator's input
-// block, and only when the FM toggle is off: applyFmGate zeroes its index row.
-// processVoice fills that row anew on every call, just above this site (0x277c4),
-// so the gate is applied on every call too. For sound the rows feed the oscillator
-// call and nothing else: the only later reader of the gated row is the min/max
-// metering that runs while the editor is open.
+// This hook writes nothing of the plugin's own. With the FM toggle off the oscillator
+// is called with a gated copy of its input block, kept in the oscillator's entry
+// (gatedInput in osc_state.cpp), and processVoice's block stays as the plugin filled
+// it, just above this site (0x277c4): it is read once more after the oscillator call,
+// by the modulation meter while the editor is open, and is to hold the mod index as
+// the plugin laid it out. processVoice fills the rows anew on every call, so the copy
+// is made on every call too.
 
-extern "C" void aalto2mod_on_voice_oscillator(const void* osc, const void* synth,
-                                              float* rows);
+extern "C" const float* aalto2mod_on_voice_oscillator(const void* osc, const void* synth,
+                                                     const float* rows);
 
 namespace aalto2mod {
 
-void onVoiceOscillator(const void* osc, const void* synth, float* rows) {
+const float* onVoiceOscillator(const void* osc, const void* synth, const float* rows) {
   OscState& st = stateFor(osc);
   refreshOscState(st, synth);
-  applyFmGate(st, rows);
+  const float* const block = gatedInput(st, rows);
   // After the gate, so the dump shows the rows as the oscillator receives them. The
   // index written to index_param.txt stays the store's: the knob, not the gated row.
-  probe::dumpVoice(rows, st.index);
+  probe::dumpVoice(block, st.index);
+  return block;
 }
 
 }  // namespace aalto2mod
 
-extern "C" void aalto2mod_on_voice_oscillator(const void* osc, const void* synth,
-                                              float* rows) {
-  aalto2mod::onVoiceOscillator(osc, synth, rows);
+extern "C" const float* aalto2mod_on_voice_oscillator(const void* osc, const void* synth,
+                                                     const float* rows) {
+  return aalto2mod::onVoiceOscillator(osc, synth, rows);
 }

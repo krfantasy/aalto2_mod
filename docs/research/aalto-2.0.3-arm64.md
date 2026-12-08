@@ -44,18 +44,25 @@ displaced instruction, which is that same word, and continues at "Return to".
 | Hook | Site | Original word | Displaced instruction | Return to | Function that holds the site |
 |---|---|---|---|---|---|
 | params | `0x8450` | `0xa94dd3f3` | `ldp x19, x20, [sp, #0xd8]` | `0x8454` | `AaltoSynth::AaltoSynth()` |
-| voice | `0x27c14` | `0x91058260` | `add x0, x19, #0x160` | `0x27c18` | `AaltoSynth::processVoice(int, Voice const&, …)` |
+| voice | `0x27c14` | `0x91058260` | `add x0, x19, #0x160` | `0x27c20` | `AaltoSynth::processVoice(int, Voice const&, …)` |
 | core-timbre | `0x17674c` | `0x290032ad` | `stp w13, w12, [x21]` | `0x176750` | `aalto::AaltoOscillator::processCore` |
 | after-core | `0x17a66c` | `0x52800009` | `mov w9, #0` | `0x17a670` | `aalto::AaltoOscillator::operator()` |
 | osc-ui | `0x6b7dc` | `0xf85583a8` | `ldur x8, [x29, #-0xa8]` | `0x6b7e0` | `AaltoSynthView::makeOscWidgets(ml::Rect)` |
 
-Every return point is four bytes past its site. The osc-ui site is the stack-protector
-load at the single normal exit of `makeOscWidgets`; see "The osc-ui site" below.
+Every return point is four bytes past its site, but the voice hook's. The two stock
+instructions after the voice site put the oscillator's input block into `x1`
+(`0x27c18`, `0x27c1c`) and the call is `0x27c20`: the hook's C entry returns the block
+the oscillator is to read, the stub moves it into `x1`, and the stub resumes at the call.
+The osc-ui site is the stack-protector load at the single normal exit of
+`makeOscWidgets`; see "The osc-ui site" below.
 
 There are five hook sites. The site `0x17665c` in `AaltoOscillator::processCore`, first
-taken for the FM gate, is not one: the gate is the voice hook's work, which zeroes the
-oscillator's index row before the oscillator is called. (Corrected on 2026-12-08: this
-table listed that site as a sixth hook.)
+taken for the FM gate, is not one: the gate is the voice hook's work, which has the
+oscillator called with a copy of its input block in which the index row is zero
+(`gatedInput` in `mod/src/osc_state.cpp`). (Corrected on 2026-12-08: this table listed
+that site as a sixth hook. The same day the gate stopped zeroing the index row in the
+plugin's own block, which it had done until then: "The modulation meter" below says
+why.)
 
 ## Plugin functions called by absolute address
 
@@ -158,7 +165,15 @@ Calling convention, as it matters for the mod:
   Its only read of `in7` is at `0x1766dc`, and it never uses `x17`.
 
 **`AaltoOscillator::operator()`** (`0x177dfc`, 11,152 bytes) calls `processCore` twice per
-64-sample block. At the after-core hook, relative to `sp`:
+64-sample block.
+
+- It reads the block it is called with only at the top of its call, from `0x177e58` to
+  `0x17822c`: through `x1` and through `x21`, which the prologue sets to `x1` and
+  reassigns at `0x178770`. Every read is 128 bits at a multiple of 16, all of the
+  0x800 bytes are read, and nothing is stored through either register. So a block
+  handed to it in place of the plugin's own has to be 16 bytes aligned, and it is only
+  read before the first call to `processCore`.
+- At the after-core hook, relative to `sp`:
 
 | What | Offset |
 |---|---|
@@ -173,8 +188,20 @@ Calling convention, as it matters for the mod:
 
 - `x22` is the `AaltoSynth*`.
 - The 8-row oscillator input is at `sp + 0x1d40 + 0x100·k`.
-- The oscillator is `x19 + 0x160`. The call is at `0x27c20`.
+- The oscillator is `x19 + 0x160`. The call is at `0x27c20`:
+
+  | Address | Instruction |
+  |---|---|
+  | `0x27c0c`–`0x27c10` | `x8 = sp + 0x1040` |
+  | `0x27c14` | `add x0, x19, #0x160` (the voice hook's site) |
+  | `0x27c18`–`0x27c1c` | `x1 = sp + 0x1d40` |
+  | `0x27c20` | `bl AaltoOscillator::operator()` |
+  | `0x27c24` | `ldr q0, [sp, #0x1040]` |
+
 - The carrier comes back in the buffer at `sp + 0x1040`, which is what `x8` is set to.
+- The call is skipped when `w24` is zero (`tbz w24, #0, 0x27d08` at `0x27c08`).
+- After the call the 8-row input is read a second time, for the modulation meter; see
+  "The modulation meter" below.
 
 **`AaltoSynthView`.**
 
@@ -200,7 +227,9 @@ written:
 - after-core, `0x17a670`: none besides the displaced `w9`.
 - core-timbre, `0x176750`: `x1`, `x4`, `x8`, plus `w12` and `w13` before the displaced
   store. No vector register.
-- voice, `0x27c18`: `x8`.
+- voice, `0x27c20`: `x8`, and `x0` and `x1` are the call's arguments. `x30` is dead there:
+  processVoice saved its return address in its prologue, and the `bl` at `0x27c20` sets
+  it afresh.
 - params, `0x8454`: none. The displaced load supplies `x19` and `x20`.
 - osc-ui, `0x6b7e0`: `x8`, which the displaced load supplies. `x9` is written before it
   is read and the first branch follows its own `cmp`.
@@ -277,6 +306,38 @@ Facts about `0x6b7dc` that the panel work depends on. The site was moved here fr
   `0x69dc4` and `0x69f2c`, early and before the rest of the panel exists. There `x19` and
   `x20` are the callee's own values: the root node of the widget tree (`0x6bda8`) and the
   `SVGImage` just allocated (`0x6bde0`).
+
+## The modulation meter
+
+Why the FM gate hands the oscillator a copy of its input block instead of writing into
+the plugin's own. Read on the thin slice and measured in the harness on 2026-12-08.
+
+- `AaltoSynth::processVoice` reads the 8-row oscillator input again after the oscillator
+  call. From `0x27d28` to `0x28264` it takes the least and the greatest value of the
+  eight rows, and of buffers that follow them in the frame, and stores them in the
+  voice. Row 3, the index row, is read from `0x27fcc` to `0x28070`; its two values are
+  stored by `str d26, [x19, #0x4498]` at `0x28178` and by `str s27, [x19, x9]` with
+  `x9 = 0x45bc` at `0x2809c`.
+- The pass runs only while the editor is visible. `0x27d14` loads a byte of the voice
+  and `0x27d24` skips to `0x2826c` when it is zero. The prologue copies that byte into
+  the voice from the synthesizer: `ldrb w8, [x0, #0x1fc]` at `0x22244`, `strb w8,
+  [x20, x9]` at `0x22258`. `ml::CLAPPlugin<…>::guiSetParent` (`0x4f180`) and `guiShow`
+  (`0x4f238`) write the synthesizer's byte.
+- The plugin has a `…/meter` parameter for every knob, `osc/index/meter` among them. The
+  modulation display of a knob, the needle that follows whatever is patched into it, is
+  drawn from that meter.
+- Measured in the harness, with the synthesizer's byte set to 1 by the debugger, the
+  index knob at half and nothing modulating it: the floats at `x19 + 0x4498` and
+  `x19 + 0x45bc` read 5.5, and 2.75 with the knob at a quarter. Which floats of the
+  voice are the index row's was found that way, by what follows the knob, not by
+  tracing every store of the pass.
+
+A gate that zeroes the index row in the plugin's block takes the meter down with the
+modulation: with FM off the two floats read 0 and the needle stands still, whatever is
+patched into the knob. So the gate leaves that block as processVoice filled it and has
+the oscillator called with a copy (`gatedInput` in `mod/src/osc_state.cpp`). The
+oscillator cannot tell the two apart: it reads the block it is called with once, at the
+top of its call, and writes nothing to it ("Structures").
 
 ## How the values were checked
 
@@ -360,6 +421,25 @@ Re-checked the same day for the three toggles, read-only, on the thin slice:
   `makeOscWidgets` stores `lev.w` and `lev.h` there in the points it hands
   `addControlLabel` and `addLineLight` (0x6aaf8–0x6ab08), and `ml::Line`'s constructor
   copies 16 bytes from +8 of each point (0xed390). Nothing the mod calls reads them.
+
+Re-checked the same day for the modulation meter, read-only, on the thin slice, and
+measured in the harness under the debugger:
+
+- The six instructions from `0x27c0c` to `0x27c24`, and that `tbz w24` at `0x27c08`
+  skips the call.
+- Every read `AaltoOscillator::operator()` makes of the block it is called with: 96
+  loads of 128 bits, 32 through `x1` and 64 through `x21`, from `0x177e58` to
+  `0x17822c`. They cover all 128 sixteen-byte pieces of the 0x800 bytes, and nothing is
+  stored through either register. `x21` gets another value at `0x178770`, and the two
+  later loads through `x1` (0x179044, 0x179080) follow its own reassignment at
+  `0x179034`.
+- That the metering pass reads row 3 at `0x27fcc`–`0x28070`, that its guard is at
+  `0x27d24`, and where the prologue copies the synthesizer's byte (`0x22244`,
+  `0x22258`).
+- 84 floats of a voice, from `x19 + 0x448c`, read at the 3,001st call of the voice hook,
+  in two builds: commit `2655738`, whose gate zeroed the row in the plugin's block, and
+  the one with the copy. With FM on all 84 are equal. With FM off exactly two differ,
+  the index row's: 0 in the first build and the knob's value in the second.
 
 ## Hosting facts (Task 4, the offline harness)
 

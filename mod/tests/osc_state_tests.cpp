@@ -67,7 +67,7 @@ TEST(refreshOscState_reads_the_four_paths_from_the_store) {
   alignas(16) unsigned char synthBytes[aalto2mod::b203::kSynthParamStore + 16] = {};
   const void* const synth = synthBytes;
   const void* const osc = synthBytes + aalto2mod::b203::kSynthParamStore + 8;
-  aalto2mod::OscState st{osc, 0, -1.f, -1.f, -1.f, -1.f, {0.f}, {0.f}};
+  aalto2mod::OscState st{osc, 0, -1.f, -1.f, -1.f, -1.f, {0.f}, {0.f}, {}};
 
   aalto2mod::refreshOscState(api, st, synth);
 
@@ -373,7 +373,21 @@ const int kOsc = 0;  // an address for the entry's owner; the gate never looks a
 // An entry at the full index knob, `fm` as given and the other two toggles on: the
 // case where the gate has something to do, and where it must leave everything alone.
 aalto2mod::OscState stateWithFm(float fm) {
-  return aalto2mod::OscState{&kOsc, 0, fm, 1.f, 1.f, aalto2mod::kIndexFullScale, {0.f}, {0.f}};
+  return aalto2mod::OscState{&kOsc, 0, fm, 1.f, 1.f, aalto2mod::kIndexFullScale, {0.f}, {0.f}, {}};
+}
+
+constexpr float kZeros[kFloatsPerRow] = {};  // +0.0, bit for bit
+
+// Whether `handed` is `stock` with its index row zeroed: every float outside the index
+// row bit-identical to the stock block's, every float of the index row exactly +0.0.
+// It says nothing about where `handed` is: the stock block zeroed in place passes too.
+bool isGatedCopyOf(const float* handed, const float* stock) {
+  const size_t indexStart = kIndexRow * kFloatsPerRow;
+  const size_t afterIndex = (kIndexRow + 1) * kFloatsPerRow;
+  return firstDifference(handed, stock, indexStart) == indexStart &&
+         firstDifference(handed + indexStart, kZeros, kFloatsPerRow) == kFloatsPerRow &&
+         firstDifference(handed + afterIndex, stock + afterIndex, kBlockFloats - afterIndex) ==
+             kBlockFloats - afterIndex;
 }
 
 }  // namespace
@@ -392,7 +406,7 @@ TEST(fmGateCloses_only_when_fm_is_off) {
     for (float timbreMod : {0.f, 0.5f, 1.f}) {
       for (float index : {0.f, 5.5f, aalto2mod::kIndexFullScale}) {
         const auto state = [&](float fm) {
-          return aalto2mod::OscState{&kOsc, 0, fm, am, timbreMod, index, {0.f}, {0.f}};
+          return aalto2mod::OscState{&kOsc, 0, fm, am, timbreMod, index, {0.f}, {0.f}, {}};
         };
         CHECK(aalto2mod::fmGateCloses(state(0.f)));
         CHECK(aalto2mod::fmGateCloses(state(0.49f)));
@@ -403,40 +417,130 @@ TEST(fmGateCloses_only_when_fm_is_off) {
   }
 }
 
-TEST(applyFmGate_zeroes_only_the_index_row) {
+TEST(gatedInput_leaves_the_stock_block_as_it_was_while_fm_is_off) {
+  // The block is the plugin's own, on processVoice's stack: the same block that its
+  // modulation meter reads after the oscillator call. Whatever the gate hands the
+  // oscillator, this block stays as processVoice laid it out, the index row included.
   alignas(16) float block[kBlockFloats];
   alignas(16) float before[kBlockFloats];
-  const auto fill = [&](float (&into)[kBlockFloats]) {
+  for (size_t i = 0; i < kBlockFloats; ++i) {
+    block[i] = patternAt(i);
+  }
+  std::memcpy(before, block, sizeof before);
+
+  for (float fm : {0.f, 0.49f}) {
+    aalto2mod::OscState st = stateWithFm(fm);
+    (void)aalto2mod::gatedInput(st, block);
+    CHECK_EQ(firstDifference(block, before, kBlockFloats), kBlockFloats);
+  }
+
+  // A null block comes back as it is, closed or open.
+  aalto2mod::OscState off = stateWithFm(0.f);
+  aalto2mod::OscState on = stateWithFm(1.f);
+  CHECK_EQ(aalto2mod::gatedInput(off, nullptr), static_cast<const float*>(nullptr));
+  CHECK_EQ(aalto2mod::gatedInput(on, nullptr), static_cast<const float*>(nullptr));
+}
+
+TEST(gatedInput_hands_over_a_gated_copy_while_fm_is_off) {
+  alignas(16) float block[kBlockFloats];
+  for (size_t i = 0; i < kBlockFloats; ++i) {
+    block[i] = patternAt(i);
+  }
+
+  // Below half the toggle is off: the oscillator is called with another block, which
+  // is this one with the index knob's row at zero and nothing else changed.
+  for (float fm : {0.f, 0.49f}) {
+    aalto2mod::OscState st = stateWithFm(fm);
+    const float* const handed = aalto2mod::gatedInput(st, block);
+    CHECK(handed != block);
+    CHECK(isGatedCopyOf(handed, block));
+  }
+}
+
+TEST(gatedInput_hands_over_the_stock_block_itself_while_fm_is_on) {
+  alignas(16) float block[kBlockFloats];
+  alignas(16) float before[kBlockFloats];
+  for (size_t i = 0; i < kBlockFloats; ++i) {
+    block[i] = patternAt(i);
+  }
+  std::memcpy(before, block, sizeof before);
+
+  // From half on the toggle is on: the stock behavior, down to the block the oscillator
+  // is called with. Nothing is copied, for the stock block is the one it reads.
+  for (float fm : {0.5f, 1.f}) {
+    aalto2mod::OscState st = stateWithFm(fm);
+    const float* const handed = aalto2mod::gatedInput(st, block);
+    CHECK_EQ(handed, static_cast<const float*>(block));
+    CHECK_EQ(firstDifference(block, before, kBlockFloats), kBlockFloats);
+  }
+}
+
+TEST(gatedInput_copies_the_block_anew_on_every_call) {
+  alignas(16) float block[kBlockFloats];
+  aalto2mod::OscState st = stateWithFm(0.f);
+
+  // processVoice fills every row anew before each call, so each copy has to be of the
+  // block as it stands. One block, then another, in rows outside the index row too.
+  const auto fillWith = [&](float scale) {
     for (size_t i = 0; i < kBlockFloats; ++i) {
-      into[i] = patternAt(i);
+      block[i] = patternAt(i) * scale;
     }
   };
+  fillWith(1.f);
+  const float* const handed = aalto2mod::gatedInput(st, block);
+  CHECK(handed != block);
+  CHECK(isGatedCopyOf(handed, block));
 
-  // ---- FM off: the index row is zero, and nothing else is touched -----------------
-  fill(block);
-  fill(before);
-  aalto2mod::applyFmGate(stateWithFm(0.f), block);
-  // Exactly +0.0 in every float of the index row, bit for bit.
-  static const float kZeros[kFloatsPerRow] = {};
-  CHECK_EQ(firstDifference(block + kIndexRow * kFloatsPerRow, kZeros, kFloatsPerRow),
-           kFloatsPerRow);
-  // The rows before it and after it, bit-identical to what they were.
-  CHECK_EQ(firstDifference(block, before, kIndexRow * kFloatsPerRow),
-           kIndexRow * kFloatsPerRow);
-  CHECK_EQ(firstDifference(block + (kIndexRow + 1) * kFloatsPerRow,
-                           before + (kIndexRow + 1) * kFloatsPerRow,
-                           (kBlockRows - kIndexRow - 1) * kFloatsPerRow),
-           (kBlockRows - kIndexRow - 1) * kFloatsPerRow);
+  fillWith(-3.f);
+  const float* const again = aalto2mod::gatedInput(st, block);
+  CHECK(isGatedCopyOf(again, block));
 
-  // ---- FM on: the whole block is what it was, index knob or not -------------------
-  fill(block);
-  fill(before);
-  aalto2mod::applyFmGate(stateWithFm(1.f), block);
-  CHECK_EQ(firstDifference(block, before, kBlockFloats), kBlockFloats);
+  // The toggle on in between, with the stock block handed over, changes nothing about
+  // that: the next closed gate copies the block as it stands then.
+  st.fm = 1.f;
+  CHECK_EQ(aalto2mod::gatedInput(st, block), static_cast<const float*>(block));
+  st.fm = 0.f;
+  fillWith(7.f);
+  CHECK(isGatedCopyOf(aalto2mod::gatedInput(st, block), block));
+}
 
-  // ---- A null block is a no-op, closed or open ------------------------------------
-  aalto2mod::applyFmGate(stateWithFm(0.f), nullptr);
-  aalto2mod::applyFmGate(stateWithFm(1.f), nullptr);
+TEST(gatedInput_gives_every_oscillator_a_copy_of_its_own) {
+  // Voices are processed several at a time, on parallel threads in some hosts, and a
+  // copy lives until its oscillator call returns. So no two oscillators may share one.
+  alignas(16) float blockA[kBlockFloats];
+  alignas(16) float blockB[kBlockFloats];
+  for (size_t i = 0; i < kBlockFloats; ++i) {
+    blockA[i] = patternAt(i);
+    blockB[i] = -patternAt(i);
+  }
+  aalto2mod::OscState a = stateWithFm(0.f);
+  aalto2mod::OscState b = stateWithFm(0.f);
+
+  const float* const handedA = aalto2mod::gatedInput(a, blockA);
+  const float* const handedB = aalto2mod::gatedInput(b, blockB);
+
+  CHECK(handedA != static_cast<const float*>(blockA));
+  CHECK(handedB != static_cast<const float*>(blockB));
+  CHECK(handedA != handedB);
+  // Gating the second oscillator left the first one's copy as it was ...
+  CHECK(isGatedCopyOf(handedA, blockA));
+  // ... and the second has its own block's values.
+  CHECK(isGatedCopyOf(handedB, blockB));
+}
+
+TEST(gatedInput_returns_a_copy_the_oscillator_can_load) {
+  // The oscillator reads its input block sixteen bytes at a time, from one pointer
+  // (aalto_build.hpp, kVoiceOscRows), so the copy must be aligned as the stock block
+  // is or those loads fault. Checked on entries side by side, as they sit in a table:
+  // a single one could fall on a sixteen-byte boundary by luck.
+  alignas(16) float block[kBlockFloats];
+  aalto2mod::OscState entries[3] = {};
+  for (aalto2mod::OscState& st : entries) {
+    st = stateWithFm(0.f);
+    const float* const handed = aalto2mod::gatedInput(st, block);
+    CHECK(handed != static_cast<const float*>(block));
+    CHECK_EQ(reinterpret_cast<uintptr_t>(handed) % 16, uintptr_t{0});
+  }
 }
 
 // ---- The after-core hook ---------------------------------------------------------------------

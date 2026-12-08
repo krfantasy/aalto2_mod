@@ -1,11 +1,12 @@
 """Integration tests for the DSP routes of the mod: the FM gate, the AM route and the
 timbre route.
 
-With osc/fm off, the voice hook zeroes row 3 of the oscillator's input rows just
-before the plugin calls the oscillator. The mod index knob reaches the oscillator only
-through that row, so with the gate closed the modulation oscillator no longer reaches
-the carrier's pitch: the full index knob then sounds exactly like an index of zero.
-With osc/fm on, the default, the hook writes nothing.
+With osc/fm off, the voice hook has the oscillator called with a copy of its input
+rows in which row 3, the mod index, is zero; the plugin's own rows stay as it filled
+them. The mod index knob reaches the oscillator only through that row, so with the
+gate closed the modulation oscillator no longer reaches the carrier's pitch: the full
+index knob then sounds exactly like an index of zero. With osc/fm on, the default,
+the hook copies nothing and writes nothing.
 
 With osc/am on, the after-core hook crossfades the carrier the oscillator core has
 just written toward the carrier times the modulator, `carrier * ((1 - r) + r * mod)`,
@@ -25,8 +26,8 @@ A toggle switched during a held note makes no click. The last test of each route
 switches its toggle in a held note, in both directions and at eight instants from 0.5 s
 on, and holds the largest step between two samples around each edge to the largest step
 of the two steady sounds the edge goes between. The AM and timbre edges are the mod's
-own crossfade; the FM edges are the plugin's smoother's work, on the row of input that
-the gate zeroes or frees.
+own crossfade; the FM edges are the plugin's smoother's work, on the input row that the
+gate zeroes in its copy or lets through as it is.
 
 Knob positions are always set with --norm: in this plugin plain == normalized for
 every host parameter (0..1), so `--norm osc/index=1` is the full knob.
@@ -266,11 +267,12 @@ class FmGateTests(RenderTestCase):
         self.assertGreater(knob["max_abs_diff"], KNOB_AUDIBLE)
 
     def test_fm_toggle_edge_in_a_held_note_makes_no_click(self):
-        # The FM edges are not the mod's crossfade. The gate zeroes one row of the
-        # oscillator's input when it closes and leaves it alone when it opens; the
-        # plugin's own smoother makes that a fade of about 20 ms out and about 2 ms in.
-        # What this pins is that the gate adds no step of its own on top of that. At the
-        # full index the FM sound's own step is the larger one, so it is the reference.
+        # The FM edges are not the mod's crossfade. The gate has the oscillator called
+        # with its input minus the index row when it closes, and with its input as it is
+        # when it opens; the plugin's own smoother makes that a fade of about 20 ms out
+        # and about 2 ms in. What this pins is that the gate adds no step of its own on
+        # top of that. At the full index the FM sound's own step is the larger one, so
+        # it is the reference.
         self.assert_toggle_edge_makes_no_click("fm", "osc/fm", self.render_modded)
 
 

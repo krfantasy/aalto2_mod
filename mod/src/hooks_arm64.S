@@ -26,24 +26,44 @@ _aalto2mod_stub_ctor:
     br      x16
 
 // The voice hook stub. installHook replaces the word at kSiteVoice (0x27c14,
-// `add x0, x19, #0x160`, the `this` of the oscillator call at 0x27c20) with a
-// branch to a cave veneer, and the veneer jumps here. In AaltoSynth::processVoice,
-// x22 is the AaltoSynth*, x19 the voice at +0x350 (so that x19 + 0x160 is the
-// oscillator, at voice + 0x4b0), and just before this site the stock code zeroed
-// v3..v7 and v16..v24 (the scratch state the oscillator call expects).
+// `add x0, x19, #0x160`, the `this` of the oscillator call) with a branch to a cave
+// veneer, and the veneer jumps here. In AaltoSynth::processVoice, x22 is the
+// AaltoSynth*, x19 the voice at +0x350 (so that x19 + 0x160 is the oscillator, at
+// voice + 0x4b0), and just before this site the stock code zeroed v3..v7 and
+// v16..v24 (the scratch state the oscillator call expects).
 //
-// Register state at this site: x30 is dead (processVoice saved its return address
-// in its prologue), so the bl below may clobber it; x8 held sp + 0x1040, the 2-row
-// output buffer the stock code prepared at 0x27c0c; v3..v24 were zero. All three
-// are caller-saved, so the C call below clobbers them and everything is redone
-// afterwards. x1 and x2 are only arguments of the C call: the stock code at the
-// resume point (0x27c18) sets x1 itself, and x0 is redone below because the stock
-// x0 is exactly x19 + 0x160.
+// The stock code around the site:
+//     27c0c  add  x8, sp, #0x1000
+//     27c10  add  x8, x8, #0x40         x8 = sp + 0x1040, the 2-row output buffer
+//     27c14  add  x0, x19, #0x160       the site
+//     27c18  add  x1, sp, #0x1000
+//     27c1c  add  x1, x1, #0xd40        x1 = sp + 0x1d40, the 8 input rows
+//     27c20  bl   AaltoOscillator::operator()
+//     27c24  ldr  q0, [sp, #0x1040]
+// The hook stands in for the two instructions that set x1 as well: the C entry returns
+// the block the oscillator is to read, the stub moves it into x1, and the resume point
+// is the call itself (kReturnVoice, 0x27c20). That is the one return point eight bytes
+// past its site instead of four: the stock instructions in between would put the
+// plugin's own block back into x1.
 //
-// The third argument is the oscillator's 8-row input block, and the C entry may
-// write to it: with the FM toggle off the hook zeroes its row 3, the mod index
-// (applyFmGate in osc_state.cpp), before the stock oscillator call at 0x27c20 reads
-// the block. The stock code fills the rows anew on every call just above this site.
+// Register state: x30 is dead at the site and at the resume point alike (processVoice
+// saved its return address in its prologue, and the bl the stub resumes at sets it
+// afresh), so the bl below may clobber it. x8 held sp + 0x1040, the 2-row output
+// buffer the stock code prepared at 0x27c0c, and v3..v24 were zero; both are
+// caller-saved, the C call below clobbers them, and both are redone afterwards.
+// x0, x1 and x2 are only arguments and the result of the C call: x0 is redone below
+// because the stock x0 is exactly x19 + 0x160, and x1 is whatever the C entry
+// returned. Every other caller-saved register is dead across the oscillator call,
+// which may clobber it, so the C call may too. x19, x22 and sp are callee-saved.
+//
+// The third argument is the plugin's 8-row input block, and the C entry only reads
+// it. With the FM toggle off it returns another block, the copy in the oscillator's
+// own state entry with row 3, the mod index, at zero (gatedInput in osc_state.cpp);
+// with the toggle on it returns the plugin's block itself. The plugin's block is never
+// written, on purpose: after the oscillator call processVoice reads it once more,
+// for the modulation meter while the editor is open, and that meter is to see the mod
+// index as the plugin laid it out. The stock code fills the rows anew on every call
+// just above this site (0x277c4), so a copy is made on every call too.
     .align 2
     .globl _aalto2mod_stub_voice
 _aalto2mod_stub_voice:
@@ -53,6 +73,9 @@ _aalto2mod_stub_voice:
     add     x2, sp, #1, lsl #12
     add     x2, x2, #0xd40           // sp + 0x1d40: the 8 input rows
     bl      _aalto2mod_on_voice_oscillator
+    // The block the oscillator is to read comes back in x0 and goes to x1, where the
+    // oscillator call takes it.
+    mov     x1, x0
     // The call clobbered x0 and x8: redo both.
     add     x0, x19, #0x160
     add     x8, sp, #1, lsl #12
@@ -73,7 +96,8 @@ _aalto2mod_stub_voice:
     movi    v22.2d, #0
     movi    v23.2d, #0
     movi    v24.2d, #0
-    // Resume at kReturnVoice (0x27c18), which sets x1 for the oscillator call.
+    // Resume at kReturnVoice (0x27c20), the oscillator call itself. The stock
+    // instructions that set x1 (0x27c18, 0x27c1c) are not run.
     adrp    x16, _g_aalto2mod_voice_resume@PAGE
     ldr     x16, [x16, _g_aalto2mod_voice_resume@PAGEOFF]
     br      x16
