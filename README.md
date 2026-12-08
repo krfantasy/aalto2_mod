@@ -75,6 +75,14 @@ offline VST3 host (`harness/`) and compare them with the vendor's plugin bit for
 and run the install and restore scripts on temporary folders. A pass ends with
 `PASSED … FAILED 0` and `OK`.
 
+The suite checks the mod outside Live. In Live 13 Beta the mod was checked on
+2026-12-08, with the build of commit `5a6b627`, the one before the toggles were
+reordered: Live loads the plugin with all five hooks installed, and the page protection
+the hooks need works in Live. Confirmed there by ear and eye: the toggles, the three
+routes, switching AM or timbre during a held note, the saved toggle states and the stock
+presets behave as described above. Any trouble in Live is undone with
+`tools/restore_original.sh` ("Troubleshooting").
+
 ## The editor without Live
 
 From the repository's folder:
@@ -188,11 +196,6 @@ holds for no other build.
 - **The toggles are additions to the oscillator panel.** No stock widget is moved.
   Clicking a caption's text does not toggle: its square is the control, as with the
   stock toggles.
-- **Verified outside Live only, until the acceptance in Live.** The sound is checked
-  through the offline host of the test suite; the editor hook and the toggles in the
-  VST3 SDK's editor host. The page protection the hooks need was verified in plain
-  processes only. Live's hardened runtime is the open risk: if Live crashes or refuses
-  the plugin, run `tools/restore_original.sh`.
 - **The modded bundle is signed ad hoc**, not by Madrona Labs: no signature of theirs
   survives a change to the binary.
 - **The place of the VST3 SDK is per machine** (`cmake/vst3sdk.local.cmake`, never
