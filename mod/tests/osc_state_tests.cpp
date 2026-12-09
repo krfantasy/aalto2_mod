@@ -822,13 +822,13 @@ TEST(timbreMod_runs_the_route_while_it_is_on_or_fading_out)
         CHECK_EQ(firstDifference(timbre, before, kFloatsPerRow), kFloatsPerRow);
         CHECK_EQ(st.tmSmoother.y, 0.f);
     };
-    // The hook wrote the block by the sweep, 0.5 + 0.5 * r * mod, with r one ramp step
+    // The hook wrote the block by the sweep, 0.5 + r * mod, with r one ramp step
     // further per sample from `start` toward `target`.
     const auto sweptFrom = [&](double start, double target) {
         double r = start;
         for (size_t i = 0; i < kFloatsPerRow; ++i) {
             r += static_cast<double>(aalto2mod::kRampPerSample) * (target - r);
-            CHECK_NEAR(timbre[i], 0.5 + 0.5 * r * mod[i], 1e-6);
+            CHECK_NEAR(timbre[i], 0.5 + r * mod[i], 1e-6);
         }
     };
     const auto nearY = [&](double expected) { CHECK_NEAR(st.tmSmoother.y, expected, 1e-6); };
@@ -1009,16 +1009,19 @@ void extremesOf(const float* block, float& least, float& greatest)
     }
 }
 
-// Two modulators, one on each side of zero: with the timbre knob at 0.5 and the index
-// knob full, the low one takes the route's output below the knob and the high one above.
+// Two modulators, one on each side of zero, both shallower than the knob's distance to
+// the ends of the range: with the timbre knob at 0.5 and the index knob full, the low
+// one takes the route's output below the knob and the high one above it, and at the
+// full depth neither block runs into the clamp. One that does is made further down,
+// with the knob at 0.75.
 float modLow(size_t i)
 {
-    return -1.f + static_cast<float>(i) / 256.f;
+    return -0.4f + static_cast<float>(i) / 640.f;
 }
 
 float modHigh(size_t i)
 {
-    return 0.75f + static_cast<float>(i) / 256.f;
+    return 0.3f + static_cast<float>(i) / 640.f;
 }
 
 // One core call of the timbre route for `osc`, as its hook sees it: the entry's toggle

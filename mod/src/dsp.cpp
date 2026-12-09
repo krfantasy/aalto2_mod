@@ -53,7 +53,7 @@ void applyTimbreMod(float* timbreArg, const float* mod, float depth, float enabl
         if (r == 0.f) {
             continue; // nothing to add: the sample stays as the resampler drew it
         }
-        float v = timbreArg[i] + 0.5f * r * mod[i];
+        float v = timbreArg[i] + r * mod[i];
         if (!(v > 0.f)) {
             v = 0.f; // below the range, or not a number at all
         }

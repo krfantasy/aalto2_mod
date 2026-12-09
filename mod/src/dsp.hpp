@@ -53,8 +53,8 @@ void applyAm(float* carrier, const float* mod, float depth, float enabled, Smoot
 // The timbre route over one block, in place. `timbreArg` is the fold amount the
 // oscillator core is about to consume, one sample per core sample: the timbre knob's
 // position itself, 0…1 (kTimbreArgMin…kTimbreArgMax). The modulator is added to it
-// around the knob's position, `t'[i] = clamp(t[i] + 0.5 * r[i] * mod[i], 0, 1)`: at
-// full depth the fold amount swings half the knob's range to either side of where the
+// around the knob's position, `t'[i] = clamp(t[i] + r[i] * mod[i], 0, 1)`: at full
+// depth the fold amount swings the knob's whole range to either side of where the
 // knob stands. `r` is the smoother's value after one more step toward
 // `depth * enabled` for each sample, as with applyAm; a sample whose r is exactly 0 is
 // not written at all, so the route switched on with the index at zero changes

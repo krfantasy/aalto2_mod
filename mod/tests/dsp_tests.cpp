@@ -409,17 +409,17 @@ TEST(applyAm_at_zero_depth_leaves_the_carrier_bit_identical)
 namespace {
 
 // The largest change one sample can make in the ramp test below: the modulator is 1
-// there, so one ramp step moves the fold amount by half of kRampPerSample; the margin
-// is float rounding.
-constexpr float kMaxSwingStep = 0.5f * kRamp + 1e-6f;
+// there, so one ramp step moves the fold amount by kRampPerSample; the margin is float
+// rounding.
+constexpr float kMaxSwingStep = kRamp + 1e-6f;
 
 // What the route makes of a timbre argument and a modulator sample at crossfade
-// factor r, in double: half the knob's range either way around the knob, and a clamp
+// factor r, in double: the whole knob's range either way around the knob, and a clamp
 // that sends everything below the range, and every NaN, to 0. The reference the float
 // code is held to.
 double referenceTimbre(double t, double mod, double r)
 {
-    const double v = t + 0.5 * r * mod;
+    const double v = t + r * mod;
     if (!(v > 0.0)) {
         return 0.0;
     }
@@ -453,13 +453,14 @@ TEST(applyTimbreMod_leaves_the_buffer_untouched_when_off)
     CHECK_EQ(s.y, 0.f);
 }
 
-TEST(applyTimbreMod_sweeps_half_the_range_at_full_depth)
+TEST(applyTimbreMod_sweeps_the_whole_range_at_full_depth)
 {
-    // At the full knob the modulator swings the fold amount half the knob's range to
-    // either side of where the knob stands, t + 0.5 * r * mod: with the knob in the
-    // middle a modulator of +1 ends at the top of the range and one of -1 at the bottom.
-    // Every block works on a fresh copy of the buffer, as the resampler draws one before
-    // each core call; only the smoother carries over.
+    // At the full knob the modulator swings the fold amount by the knob's whole range
+    // to either side of where the knob stands, t + r * mod: with the knob in the middle
+    // a settled modulator of +1 ends past the top of the range, clamped at it, and one
+    // of -1 past the bottom, clamped at that. Every block works on a fresh copy of the
+    // buffer, as the resampler draws one before each core call; only the smoother
+    // carries over.
     //
     // Runs 128 blocks over fresh buffers filled with 0.5, leaves the first and the last
     // block in `first` and `last`, and returns the smoother.
@@ -483,41 +484,52 @@ TEST(applyTimbreMod_sweeps_half_the_range_at_full_depth)
     float first[kBlock];
     float last[kBlock];
 
-    // mod +1: the first block sample by sample, r one ramp step further per sample ...
+    // mod +1: the first block sample by sample, r one ramp step further per sample,
+    // still inside the range on the way up ...
     float y = sweep(1.f, 1.f, first, last);
     for (size_t i = 0; i < kBlock; ++i) {
-        // Never past either end of the range.
         CHECK(first[i] <= 1.f);
         CHECK(first[i] >= 0.5f);
-        CHECK_NEAR(first[i], 0.5 + 0.5 * referenceR(0.0, 1.0, i + 1), 1e-6);
+        CHECK_NEAR(first[i], 0.5 + referenceR(0.0, 1.0, i + 1), 1e-6);
     }
-    // ... and the last block at the top of the range.
+    // ... and the last block clamped at the top of the range.
     CHECK(y > 0.9999f);
     CHECK(y <= 1.f);
     for (size_t i = 0; i < kBlock; ++i) {
         CHECK_NEAR(last[i], 1.f, 1e-3);
     }
 
-    // mod -1: the mirror image, down to the bottom of the range.
+    // mod -1: the mirror image, clamped at the bottom of the range.
     y = sweep(-1.f, 1.f, first, last);
     for (size_t i = 0; i < kBlock; ++i) {
         CHECK(first[i] >= 0.f);
         CHECK(first[i] <= 0.5f);
-        CHECK_NEAR(first[i], 0.5 - 0.5 * referenceR(0.0, 1.0, i + 1), 1e-6);
+        CHECK_NEAR(first[i], 0.5 - referenceR(0.0, 1.0, i + 1), 1e-6);
     }
     CHECK(y > 0.9999f);
     for (size_t i = 0; i < kBlock; ++i) {
         CHECK_NEAR(last[i], 0.f, 1e-3);
     }
 
-    // Half the knob is half the swing: a quarter of the range either way.
+    // The depth is the swing: at half the depth the sweep settles on the ends of the
+    // range, at a quarter of it a quarter of the range from the knob.
     y = sweep(1.f, 0.5f, first, last);
     CHECK_NEAR(y, 0.5f, 1e-4f);
     for (size_t i = 0; i < kBlock; ++i) {
-        CHECK_NEAR(last[i], 0.75f, 1e-3);
+        CHECK_NEAR(last[i], 1.f, 1e-3);
     }
     y = sweep(-1.f, 0.5f, first, last);
     CHECK_NEAR(y, 0.5f, 1e-4f);
+    for (size_t i = 0; i < kBlock; ++i) {
+        CHECK_NEAR(last[i], 0.f, 1e-3);
+    }
+    y = sweep(1.f, 0.25f, first, last);
+    CHECK_NEAR(y, 0.25f, 1e-4f);
+    for (size_t i = 0; i < kBlock; ++i) {
+        CHECK_NEAR(last[i], 0.75f, 1e-3);
+    }
+    y = sweep(-1.f, 0.25f, first, last);
+    CHECK_NEAR(y, 0.25f, 1e-4f);
     for (size_t i = 0; i < kBlock; ++i) {
         CHECK_NEAR(last[i], 0.25f, 1e-3);
     }
@@ -525,18 +537,20 @@ TEST(applyTimbreMod_sweeps_half_the_range_at_full_depth)
 
 TEST(applyTimbreMod_ramps_instead_of_stepping)
 {
-    // timbre 0.5, mod +1, depth 1, enabled 1: the fold amount slides from where the
-    // knob stands toward the top of the range.
+    // timbre 0, mod +1, depth 1, enabled 1: the fold amount slides from the bottom of
+    // the range toward the top. The knob at 0, not at 0.5: at the full depth the
+    // settled swing from 0.5 reaches past the top of the range, and there the clamp
+    // would hold the settled and releasing blocks flat at 1, with no slide in them.
     float mod[kBlock];
     fillBlock(mod, 1.f);
     aalto2mod::Smoother s{0.f};
     float timbre[kBlock];
-    fillBlock(timbre, 0.5f);
+    fillBlock(timbre, 0.f);
     aalto2mod::applyTimbreMod(timbre, mod, 1.f, 1.f, s);
     // The first sample has moved one ramp step's worth, no further.
-    CHECK_NEAR(timbre[0], 0.5f + 0.5f * kRamp, 1e-6);
+    CHECK_NEAR(timbre[0], kRamp, 1e-6);
     // A step would have written the end of the swing at once.
-    CHECK(timbre[0] < 0.51f);
+    CHECK(timbre[0] < 0.01f);
     // And the block slides: every sample above the one before, and never by more than
     // one ramp step's worth.
     for (size_t i = 1; i < kBlock; ++i) {
@@ -544,25 +558,25 @@ TEST(applyTimbreMod_ramps_instead_of_stepping)
         CHECK(timbre[i] - timbre[i - 1] <= kMaxSwingStep);
     }
     // After one block the swing has covered 1 - (1 - kRamp)^64, about 8 per cent.
-    CHECK_NEAR(timbre[kBlock - 1], 0.5 + 0.5 * referenceR(0.0, 1.0, kBlock), 1e-5);
+    CHECK_NEAR(timbre[kBlock - 1], referenceR(0.0, 1.0, kBlock), 1e-5);
 
     // The same on the way back. Let the swing settle at its full size ...
     for (size_t block = 0; block < 128; ++block) {
         float settled[kBlock];
-        fillBlock(settled, 0.5f);
+        fillBlock(settled, 0.f);
         aalto2mod::applyTimbreMod(settled, mod, 1.f, 1.f, s);
     }
     CHECK(s.y > 0.9999f);
     CHECK(s.y <= 1.f);
     const double settledY = s.y;
     // ... then switch the route off over a buffer the resampler just drew. Until this
-    // call the route turned that buffer into 0.5 + 0.5 * y; the sample it writes now is
-    // one ramp step on from there, back toward the knob.
+    // call the route turned that buffer into y itself; the sample it writes now is one
+    // ramp step on from there, back toward the knob.
     float release[kBlock];
-    fillBlock(release, 0.5f);
+    fillBlock(release, 0.f);
     aalto2mod::applyTimbreMod(release, mod, 1.f, 0.f, s);
-    const double beforeSwitch = 0.5 + 0.5 * settledY;
-    CHECK_NEAR(release[0], 0.5 + 0.5 * referenceR(settledY, 0.0, 1), 1e-6);
+    const double beforeSwitch = settledY;
+    CHECK_NEAR(release[0], referenceR(settledY, 0.0, 1), 1e-6);
     CHECK(release[0] < beforeSwitch);
     CHECK(beforeSwitch - release[0] <= kMaxSwingStep);
     // And the block slides back: every sample below the one before, one step at a time.
@@ -578,7 +592,7 @@ TEST(applyTimbreMod_ramps_instead_of_stepping)
     size_t blocks = 1; // the block above
     while (s.y != 0.f && blocks < 1000) {
         ++blocks;
-        fillBlock(fading, 0.5f);
+        fillBlock(fading, 0.f);
         aalto2mod::applyTimbreMod(fading, mod, 1.f, 0.f, s);
     }
     CHECK_EQ(s.y, 0.f);
@@ -632,7 +646,11 @@ TEST(applyTimbreMod_is_finite_at_extremes)
                 CHECK(std::isfinite(last[i]));
                 CHECK(last[i] >= 0.f);
                 CHECK(last[i] <= 1.f);
-                CHECK_NEAR(last[i], referenceTimbre(t, modValue, referenceR(y, 1.0, i + 1)), 1e-6);
+                // The looser tolerance is the float smoother's stall: near its target it
+                // rests one half-ulp short of it, at about 0.9999772, while the double
+                // reference keeps creeping up, by about 2e-6 over a block. The first
+                // block above is far from the target and needs no such room.
+                CHECK_NEAR(last[i], referenceTimbre(t, modValue, referenceR(y, 1.0, i + 1)), 1e-5);
             }
         }
     }

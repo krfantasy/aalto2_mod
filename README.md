@@ -16,7 +16,7 @@ timbre routes change nothing.
 |---|---|---|---|
 | `fm` | `osc/fm` | on | The stock behaviour: the mod index knob sets the pitch modulation. Switched **off**, the mod index no longer reaches the carrier's pitch; the modulation fades out over about 20 ms and is back within about 2 ms. |
 | `am` | `osc/am` | off | Ring modulation: the carrier is crossfaded toward the carrier times the modulator. |
-| `timbre` | `osc/timbre_mod` | off | The modulator is added to the carrier's fold amount, around the timbre knob's position. At the full mod index it swings half the knob's range to either side. |
+| `timbre` | `osc/timbre_mod` | off | The modulator is added to the carrier's fold amount, around the timbre knob's position. At the full mod index it swings the knob's whole range to either side. |
 
 - With the defaults the plugin renders bit for bit as the vendor's does, so every existing
   preset sounds exactly as before. The test suite proves it for the default patch, at

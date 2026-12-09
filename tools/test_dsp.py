@@ -16,9 +16,9 @@ writes nothing, and with the knob at zero it has nothing to modulate: both rende
 are bit-identical to the pristine plugin.
 
 With osc/timbre_mod on, the core-timbre hook adds the modulator to the carrier's fold
-amount, `clamp(timbre + 0.5 * r * mod, 0, 1)`, around the position of the timbre knob
-and with the mod index knob as the depth (at the full knob the fold amount swings half
-the knob's range to either side), r ramped like the AM crossfade. With osc/timbre_mod
+amount, `clamp(timbre + r * mod, 0, 1)`, around the position of the timbre knob
+and with the mod index knob as the depth (at the full knob the fold amount swings the
+knob's whole range to either side), r ramped like the AM crossfade. With osc/timbre_mod
 off, the default, the hook writes nothing, and with the mod index knob at zero it has
 nothing to modulate: both renders are bit-identical to the pristine plugin.
 
