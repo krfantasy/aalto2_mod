@@ -1,18 +1,18 @@
 #pragma once
 
 // The pure sample-processing functions of the AM and the timbre route: the knob's
-// depth, the one-pole smoother that ramps the crossfade, the crossfade itself, and the
-// timbre sweep. Nothing here knows the plugin: no addresses, no table, no state beyond
-// the smoother the caller keeps, so the functions are plain arithmetic over one block
-// of samples. They never allocate, lock, log or throw, and the audio thread calls them
-// without any further care.
+// depth, the vactrol-style smoother that ramps the crossfade, the crossfade itself,
+// and the timbre sweep. Nothing here knows the plugin: no addresses, no table, no
+// state beyond the smoother the caller keeps, so the functions are plain arithmetic
+// over one block of samples. They never allocate, lock, log or throw, and the audio
+// thread calls them without any further care.
 
 #include "dsp_facts.hpp"
 
 namespace aalto2mod {
 
 // The samples one AaltoOscillator::processCore call writes: 64, at the core's rate of
-// 96,000 samples per second per voice (kRampPerSample is per one of these).
+// 96,000 samples per second per voice (the smoother's rates are per one of these).
 inline constexpr int kCoreBlockSamples = 64;
 
 // The depth the mod index knob stands for, as the parameter store reads it: real
@@ -21,14 +21,16 @@ inline constexpr int kCoreBlockSamples = 64;
 // not greater than zero is depth 0, a NaN included.
 float depthFromIndex(float indexReal);
 
-// A one-pole smoother with one step per core sample: next(target) moves y toward
-// target by kRampPerSample of the distance, so a step on the target becomes a ramp
-// with a time constant of 768 core samples, about 8 ms.
+// A vactrol-style one-pole smoother, one step per core sample: next(target) moves y
+// toward target by the attack rate of the distance while rising and by the release
+// rate while falling — up with a time constant of about three milliseconds, down with
+// one of about ten, like the vactrols of the Buchla 259 and Aalto's own depth
+// smoothers (dsp_facts.hpp has the rates and where they were measured).
 //
 // Toward a target of exactly 0, y becomes exactly 0 once its size is below 1e-6
-// (-120 dBFS). A one-pole decay never reaches zero by itself, and a route has to be
-// able to end: the after-core hook stops running a route once its smoother is zero.
-// A non-zero target never snaps, however small.
+// (-120 dBFS), about 144 ms after the fall began. A one-pole decay never reaches zero
+// by itself, and a route has to be able to end: the after-core hook stops running a
+// route once its smoother is zero. A non-zero target never snaps, however small.
 //
 // No default member initializer: a struct that holds a Smoother stays trivially
 // constructible, so an array of them can be zero-initialised static storage. A local

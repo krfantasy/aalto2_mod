@@ -20,16 +20,18 @@
 namespace {
 
 constexpr size_t kBlock = static_cast<size_t>(aalto2mod::kCoreBlockSamples);
-constexpr float kRamp = aalto2mod::kRampPerSample;
+constexpr float kAttack = aalto2mod::kAttackPerSample;
+constexpr float kRelease = aalto2mod::kReleasePerSample;
 static_assert(kBlock == 64);
 
 // The threshold the smoother snaps at, as the tests see it.
 constexpr float kSnap = 1e-6f;
 
 // The largest change one sample can make in the tests below: |carrier * mod - carrier|
-// times one ramp step. carrier is 1 and mod -1 or +1 where this is used, so it is
-// 2 * kRampPerSample; the margin is float rounding of the samples themselves.
-constexpr float kMaxStep = 2.f * kRamp + 1e-6f;
+// times one smoother step, and the attack is the faster of the two rates. carrier is 1
+// and mod -1 or +1 where this is used, so it is 2 * kAttackPerSample; the margin is
+// float rounding of the samples themselves.
+constexpr float kMaxStep = 2.f * kAttack + 1e-6f;
 
 // The first float where the two ranges of `count` floats differ, bit for bit, or
 // `count` when they are identical. Float comparison is not enough here: -0.0 == 0.0,
@@ -118,12 +120,16 @@ void fillAwkward(float (&carrier)[kBlock], float (&mod)[kBlock])
 }
 
 // The crossfade factor after `samples` steps from `start` toward `target`, by the
-// smoother's formula and in double: the reference the float code is held to.
+// smoother's formula and in double: the reference the float code is held to. Rising
+// toward the target takes the attack rate, falling the release rate, and the direction
+// never flips mid-ramp, so the rate chosen here from the start is the one that holds.
 double referenceR(double start, double target, size_t samples)
 {
+    const double k = target > start ? static_cast<double>(kAttack)
+                                    : static_cast<double>(kRelease);
     double r = start;
     for (size_t i = 0; i < samples; ++i) {
-        r += static_cast<double>(kRamp) * (target - r);
+        r += k * (target - r);
     }
     return r;
 }
@@ -220,7 +226,7 @@ TEST(applyAm_at_full_depth_follows_the_crossfade)
             CHECK(carrier[i] <= kDry);
             CHECK(carrier[i] >= kDry * kMod);
             // The first block, sample by sample, against the formula:
-            // carrier * ((1 - r) + r * mod), r one ramp step further per sample.
+            // carrier * ((1 - r) + r * mod), r one attack step further per sample.
             if (block == 0) {
                 const double r = referenceR(0.0, 1.0, i + 1);
                 CHECK_NEAR(carrier[i], kDry * ((1.0 - r) + r * kMod), 1e-6);
@@ -261,17 +267,17 @@ TEST(applyAm_ramps_instead_of_stepping)
 
     aalto2mod::Smoother s{0.f};
     aalto2mod::applyAm(carrier, modulation, 1.f, 1.f, s);
-    // The first sample has moved one ramp step from the carrier, no further.
-    CHECK_NEAR(carrier[0], 1.f - 2.f * kRamp, 1e-6);
+    // The first sample has moved one attack step from the carrier, no further.
+    CHECK_NEAR(carrier[0], 1.f - 2.f * kAttack, 1e-6);
     // A step would have written the modulated -1 at once.
-    CHECK(carrier[0] > 0.99f);
+    CHECK(carrier[0] > 0.9f);
     // And the block slides: every sample below the one before, and never by more than
-    // one ramp step's worth.
+    // one attack step's worth.
     for (size_t i = 1; i < kBlock; ++i) {
         CHECK(carrier[i] < carrier[i - 1]);
         CHECK(carrier[i - 1] - carrier[i] <= kMaxStep);
     }
-    // After one block the crossfade has covered 1 - (1 - kRamp)^64, about 8 per cent.
+    // After one block the crossfade has covered 1 - (1 - kAttack)^64, about 20 per cent.
     CHECK_NEAR(carrier[kBlock - 1], 1.0 - 2.0 * referenceR(0.0, 1.0, kBlock), 1e-5);
 
     // The same on the way back. Let the crossfade settle at 1 ...
@@ -285,7 +291,7 @@ TEST(applyAm_ramps_instead_of_stepping)
     const double settledY = s.y;
     // ... then switch the route off over a buffer the core just wrote. Until this call
     // the route turned that buffer into 1 * ((1 - y) + y * -1); the sample it writes
-    // now is one ramp step on from there, back toward the carrier.
+    // now is one release step on from there, back toward the carrier.
     float release[kBlock];
     fillBlock(release, 1.f);
     aalto2mod::applyAm(release, modulation, 1.f, 0.f, s);
@@ -328,8 +334,8 @@ TEST(smoother_snaps_to_exactly_zero_at_zero_target)
     CHECK(s.y > 0.99f);
     CHECK(s.y <= 1.f);
 
-    // ... repeated next(0) reaches exactly 0. On the way every value is one ramp step
-    // below the one before, and nothing at or above the threshold is cut off.
+    // ... repeated next(0) reaches exactly 0. On the way every value is one release
+    // step below the one before, and nothing at or above the threshold is cut off.
     const size_t kLimit = 20000;
     size_t calls = 0;
     float previous = s.y;
@@ -341,7 +347,7 @@ TEST(smoother_snaps_to_exactly_zero_at_zero_target)
         ++calls;
         if (y != 0.f) {
             const double expected = referenceR(previous, 0.0, 1);
-            // One ramp step down, and what next() returns is the smoother's value.
+            // One release step down, and what next() returns is the smoother's value.
             oneStepAtATime = oneStepAtATime && y == s.y && y < previous &&
                              std::fabs(static_cast<double>(y) - expected) <= 1e-6 * expected;
             nothingCutOff = nothingCutOff && std::fabs(y) >= kSnap;
@@ -354,9 +360,9 @@ TEST(smoother_snaps_to_exactly_zero_at_zero_target)
     // The last value before the zero was still above the threshold.
     CHECK(previous >= kSnap);
     // It took as long as the decay needs to fall below the threshold, to within a
-    // step: log(1e-6) / log(1 - kRampPerSample) steps, about 10,600 (110 ms).
+    // step: log(1e-6) / log(1 - kReleasePerSample) steps, about 13,800 (144 ms).
     const double expected = std::ceil(
-        std::log(static_cast<double>(kSnap)) / std::log(1.0 - static_cast<double>(kRamp))
+        std::log(static_cast<double>(kSnap)) / std::log(1.0 - static_cast<double>(kRelease))
     );
     CHECK(calls + 1 >= static_cast<size_t>(expected));
     CHECK(calls <= static_cast<size_t>(expected) + 1);
@@ -409,9 +415,9 @@ TEST(applyAm_at_zero_depth_leaves_the_carrier_bit_identical)
 namespace {
 
 // The largest change one sample can make in the ramp test below: the modulator is 1
-// there, so one ramp step moves the fold amount by kRampPerSample; the margin is float
-// rounding.
-constexpr float kMaxSwingStep = kRamp + 1e-6f;
+// there, so one attack step moves the fold amount by kAttackPerSample; the margin is
+// float rounding.
+constexpr float kMaxSwingStep = kAttack + 1e-6f;
 
 // What the route makes of a timbre argument and a modulator sample at crossfade
 // factor r, in double: the whole knob's range either way around the knob, and a clamp
@@ -484,7 +490,7 @@ TEST(applyTimbreMod_sweeps_the_whole_range_at_full_depth)
     float first[kBlock];
     float last[kBlock];
 
-    // mod +1: the first block sample by sample, r one ramp step further per sample,
+    // mod +1: the first block sample by sample, r one attack step further per sample,
     // still inside the range on the way up ...
     float y = sweep(1.f, 1.f, first, last);
     for (size_t i = 0; i < kBlock; ++i) {
@@ -547,17 +553,17 @@ TEST(applyTimbreMod_ramps_instead_of_stepping)
     float timbre[kBlock];
     fillBlock(timbre, 0.f);
     aalto2mod::applyTimbreMod(timbre, mod, 1.f, 1.f, s);
-    // The first sample has moved one ramp step's worth, no further.
-    CHECK_NEAR(timbre[0], kRamp, 1e-6);
+    // The first sample has moved one attack step's worth, no further.
+    CHECK_NEAR(timbre[0], kAttack, 1e-6);
     // A step would have written the end of the swing at once.
-    CHECK(timbre[0] < 0.01f);
+    CHECK(timbre[0] < 0.02f);
     // And the block slides: every sample above the one before, and never by more than
-    // one ramp step's worth.
+    // one attack step's worth.
     for (size_t i = 1; i < kBlock; ++i) {
         CHECK(timbre[i] > timbre[i - 1]);
         CHECK(timbre[i] - timbre[i - 1] <= kMaxSwingStep);
     }
-    // After one block the swing has covered 1 - (1 - kRamp)^64, about 8 per cent.
+    // After one block the swing has covered 1 - (1 - kAttack)^64, about 20 per cent.
     CHECK_NEAR(timbre[kBlock - 1], referenceR(0.0, 1.0, kBlock), 1e-5);
 
     // The same on the way back. Let the swing settle at its full size ...
@@ -571,7 +577,7 @@ TEST(applyTimbreMod_ramps_instead_of_stepping)
     const double settledY = s.y;
     // ... then switch the route off over a buffer the resampler just drew. Until this
     // call the route turned that buffer into y itself; the sample it writes now is one
-    // ramp step on from there, back toward the knob.
+    // release step on from there, back toward the knob.
     float release[kBlock];
     fillBlock(release, 0.f);
     aalto2mod::applyTimbreMod(release, mod, 1.f, 0.f, s);
@@ -617,8 +623,8 @@ TEST(applyTimbreMod_is_finite_at_extremes)
             float mod[kBlock];
             fillBlock(mod, modValue);
 
-            // The first block, where the crossfade factor grows from one ramp step to about
-            // 8 per cent: every sample finite, inside the knob's range, and what the formula
+            // The first block, where the crossfade factor grows from one attack step to about
+            // 20 per cent: every sample finite, inside the knob's range, and what the formula
             // makes of the two inputs.
             float first[kBlock];
             fillBlock(first, t);
@@ -646,10 +652,11 @@ TEST(applyTimbreMod_is_finite_at_extremes)
                 CHECK(std::isfinite(last[i]));
                 CHECK(last[i] >= 0.f);
                 CHECK(last[i] <= 1.f);
-                // The looser tolerance is the float smoother's stall: near its target it
-                // rests one half-ulp short of it, at about 0.9999772, while the double
-                // reference keeps creeping up, by about 2e-6 over a block. The first
-                // block above is far from the target and needs no such room.
+                // The looser tolerance is the float smoother's stall: near its target the
+                // per-sample increment falls below half an ulp and the value rests a few
+                // millionths short of it, at about 0.999994, while the double reference
+                // keeps creeping up, by about 4e-6 over a block. The first block above is
+                // far from the target and needs no such room.
                 CHECK_NEAR(last[i], referenceTimbre(t, modValue, referenceR(y, 1.0, i + 1)), 1e-5);
             }
         }

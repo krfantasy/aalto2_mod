@@ -25,8 +25,9 @@
 // so that it shows the carrier as the core wrote it. Then the AM route: with the
 // oscillator's AM toggle on, the carrier is crossfaded in place toward the carrier
 // times the modulator, as deep as the mod index knob stands (applyAm in dsp.cpp). The
-// crossfade factor lives in the oscillator's own entry, so it ramps in and out over
-// about 8 ms and every oscillator of every instance fades on its own.
+// crossfade factor lives in the oscillator's own entry, so it ramps in over about
+// three milliseconds and out over about ten, vactrol-style, and every oscillator of
+// every instance fades on its own.
 //
 // With AM off, the default, and no crossfade left to fade out, nothing is written:
 // the call finds the entry, reads its three values and returns.
@@ -41,7 +42,8 @@
 // place, around the knob's position and as deep as the mod index knob stands
 // (applyTimbreMod in dsp.cpp), so the carrier's fold amount moves with the modulator.
 // The sweep's factor lives in the oscillator's own entry, like the AM crossfade, so it
-// ramps in and out over about 8 ms and every oscillator sweeps on its own. The core
+// ramps in over about three milliseconds and out over about ten, and every oscillator
+// sweeps on its own. The core
 // reads the buffer only after the site, and the resampler draws it anew for every
 // call, so the edit reaches the core and nothing else.
 //

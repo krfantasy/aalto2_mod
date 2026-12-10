@@ -10,7 +10,8 @@ the hook copies nothing and writes nothing.
 
 With osc/am on, the after-core hook crossfades the carrier the oscillator core has
 just written toward the carrier times the modulator, `carrier * ((1 - r) + r * mod)`,
-with r ramped over about 8 ms and the mod index knob as the depth (index 0 is dry,
+with r smoothed vactrol-style — up in about three milliseconds, down in about ten —
+and the mod index knob as the depth (index 0 is dry,
 the full knob is a pure ring modulation). With osc/am off, the default, the hook
 writes nothing, and with the knob at zero it has nothing to modulate: both renders
 are bit-identical to the pristine plugin.
@@ -18,7 +19,7 @@ are bit-identical to the pristine plugin.
 With osc/timbre_mod on, the core-timbre hook adds the modulator to the carrier's fold
 amount, `clamp(timbre + r * mod, 0, 1)`, around the position of the timbre knob
 and with the mod index knob as the depth (at the full knob the fold amount swings the
-knob's whole range to either side), r ramped like the AM crossfade. With osc/timbre_mod
+knob's whole range to either side), r smoothed like the AM one. With osc/timbre_mod
 off, the default, the hook writes nothing, and with the mod index knob at zero it has
 nothing to modulate: both renders are bit-identical to the pristine plugin.
 
@@ -72,14 +73,14 @@ RING_RESIDUAL = 0.1
 #
 # A toggle switched during a held note. The largest step between two samples is taken
 # over a window that begins EDGE_WINDOW[0] seconds before the edge and ends EDGE_WINDOW[1]
-# seconds after it: long enough to hold the whole of a crossfade out (110 ms from the
-# switch to exactly dry).
+# seconds after it: long enough to hold the whole of a crossfade out (about 145 ms
+# from the switch to exactly dry).
 EDGE_WINDOW = (-0.005, 0.15)
 # When the toggle is switched: at 0.5 s, and at each of the seven 64-frame blocks after
 # it, 1.33 ms apart at 48 kHz. Where a switch falls in the carrier's cycle matters when
 # the switch is a jump rather than a crossfade: the jump's size depends on the phase, and
 # at some phases it is below the sound's own step. Measured with the mod's crossfade made
-# instantaneous (kRampPerSample 1 instead of 1/768): at 0.5 s alone the AM edges read
+# instantaneous (the smoother bypassed): at 0.5 s alone the AM edges read
 # 0.994 and 0.999 times the steady step, as they do when they are crossfades, and over
 # the eight instants 4.4 times; the timbre edges 2.6 times. The eight instants span
 # 9.3 ms, two cycles of the 220 Hz carrier.
@@ -317,9 +318,11 @@ class AmRouteTests(RenderTestCase):
         self.assertEqual(stats_b["nonfinite"], 0)
 
     def test_am_toggle_edge_in_a_held_note_makes_no_click(self):
-        # Both edges are the mod's own crossfade: in over about 8 ms, and out over
-        # 110 ms, to exactly dry. The reference is the larger step of the two sounds
-        # the crossfade goes between, the dry carrier and the ring-modulated one.
+        # Both edges are the mod's own vactrol crossfade: in over about three
+        # milliseconds, out over about ten, to exactly dry after about 145 ms. The
+        # reference is the
+        # larger step of the two sounds the crossfade goes between, the dry carrier
+        # and the ring-modulated one.
         self.assert_toggle_edge_makes_no_click("am", "osc/am", self.render_am)
 
 
@@ -368,9 +371,10 @@ class TimbreRouteTests(RenderTestCase):
         self.assertEqual(h.stats(b)["nonfinite"], 0)
 
     def test_timbre_toggle_edge_in_a_held_note_makes_no_click(self):
-        # Both edges are the mod's own crossfade, as the AM ones: in over about 8 ms,
-        # out over 110 ms, to exactly the knob's position. The reference is the larger
-        # step of the two sounds the crossfade goes between.
+        # Both edges are the mod's own vactrol crossfade, as the AM ones: in over
+        # about three milliseconds, out over about ten, to exactly the knob's position.
+        # The
+        # reference is the larger step of the two sounds the crossfade goes between.
         self.assert_toggle_edge_makes_no_click("timbre", "osc/timbre_mod", self.render_timbre)
 
 

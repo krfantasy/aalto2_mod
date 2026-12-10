@@ -7,8 +7,9 @@ namespace aalto2mod {
 
 namespace {
 
-// Below this a smoother that decays toward zero is zero: -120 dBFS. The cut lands
-// about 110 ms after the switch-off, nearly fourteen time constants in.
+// Below this a smoother that decays toward zero is zero: -120 dBFS. At the release
+// rate the cut lands about 144 ms after the switch-off, nearly fourteen time
+// constants in.
 constexpr float kSnapToZero = 1e-6f;
 
 } // namespace
@@ -26,7 +27,12 @@ float depthFromIndex(float indexReal)
 
 float Smoother::next(float target)
 {
-    y += kRampPerSample * (target - y);
+    // A vactrol slews up much faster than down, so one rate per direction: rising
+    // toward the depth takes the attack, falling back to dry the release. The
+    // direction never flips mid-ramp — the one-pole approaches its target from one
+    // side — so one comparison at the top is the whole steering.
+    const float k = target > y ? kAttackPerSample : kReleasePerSample;
+    y += k * (target - y);
     if (target == 0.f && std::fabs(y) < kSnapToZero) {
         y = 0.f;
     }

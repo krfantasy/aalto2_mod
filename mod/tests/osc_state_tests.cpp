@@ -584,13 +584,17 @@ TEST(gatedInput_returns_a_copy_the_oscillator_can_load)
 
 namespace {
 
-// The crossfade factor after `samples` ramp steps from `start` toward `target`, by
-// the smoother's formula and in double: the reference the float code is held to.
+// The crossfade factor after `samples` smoother steps from `start` toward `target`,
+// by the smoother's formula and in double: the reference the float code is held to.
+// Rising takes the attack rate, falling the release rate, and the direction never
+// flips mid-ramp.
 double rampedTo(double start, double target, size_t samples)
 {
+    const double k = target > start ? static_cast<double>(aalto2mod::kAttackPerSample)
+                                    : static_cast<double>(aalto2mod::kReleasePerSample);
     double r = start;
     for (size_t i = 0; i < samples; ++i) {
-        r += static_cast<double>(aalto2mod::kRampPerSample) * (target - r);
+        r += k * (target - r);
     }
     return r;
 }
@@ -637,11 +641,14 @@ TEST(afterCore_runs_the_am_route_while_it_is_on_or_fading_out)
         CHECK_EQ(firstDifference(carrier, before, kFloatsPerRow), kFloatsPerRow);
     };
     // The hook wrote the block by the crossfade, carrier * ((1 - r) + r * mod), with r
-    // one ramp step further per sample from `start` toward `target`.
+    // one smoother step further per sample from `start` toward `target` — the attack
+    // rate rising, the release rate falling.
     const auto crossfadedFrom = [&](double start, double target) {
+        const double k = target > start ? static_cast<double>(aalto2mod::kAttackPerSample)
+                                        : static_cast<double>(aalto2mod::kReleasePerSample);
         double r = start;
         for (size_t i = 0; i < kFloatsPerRow; ++i) {
-            r += static_cast<double>(aalto2mod::kRampPerSample) * (target - r);
+            r += k * (target - r);
             const double expected = before[i] * ((1.0 - r) + r * mod[i]);
             // The float factor drifts from the double one by a few steps' rounding, and a
             // sample feels that in proportion to how far the crossfade can move it.
@@ -822,13 +829,19 @@ TEST(timbreMod_runs_the_route_while_it_is_on_or_fading_out)
         CHECK_EQ(firstDifference(timbre, before, kFloatsPerRow), kFloatsPerRow);
         CHECK_EQ(st.tmSmoother.y, 0.f);
     };
-    // The hook wrote the block by the sweep, 0.5 + r * mod, with r one ramp step
-    // further per sample from `start` toward `target`.
+    // The hook wrote the block by the sweep, clamp(0.5 + r * mod), with r one smoother
+    // step further per sample from `start` toward `target` — the attack rate rising,
+    // the release rate falling. The reference clamps like the route: at the attack
+    // rate the factor passes the ends of the knob's range within one call.
     const auto sweptFrom = [&](double start, double target) {
+        const double k = target > start ? static_cast<double>(aalto2mod::kAttackPerSample)
+                                        : static_cast<double>(aalto2mod::kReleasePerSample);
         double r = start;
         for (size_t i = 0; i < kFloatsPerRow; ++i) {
-            r += static_cast<double>(aalto2mod::kRampPerSample) * (target - r);
-            CHECK_NEAR(timbre[i], 0.5 + r * mod[i], 1e-6);
+            r += k * (target - r);
+            const double v = 0.5 + r * static_cast<double>(mod[i]);
+            const double expected = !(v > 0.0) ? 0.0 : (v > 1.0 ? 1.0 : v);
+            CHECK_NEAR(timbre[i], expected, 1e-6);
         }
     };
     const auto nearY = [&](double expected) { CHECK_NEAR(st.tmSmoother.y, expected, 1e-6); };
