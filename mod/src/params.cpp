@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstring>
 #include <new>
+#include <string>
 
 namespace aalto2mod {
 
@@ -31,6 +32,26 @@ void makeDescription(
     api.valueFromFloat(&values[2].value, realDefault);
     values[3].name = api.runtimePath("automatable");
     api.valueFromInt(&values[3].value, 1);
+}
+
+void makeLockDescription(
+    const ml::Api& api, std::array<ml::NamedValue, kLockDescriptionValueCount>& values,
+    const char* name
+)
+{
+    // Zeroed first: an empty Path and an undefined Value under every entry. Each Value
+    // is then constructed where it stays, so its dataPtr points at itself.
+    values.fill(ml::NamedValue{});
+    values[0].name = api.runtimePath("name");
+    api.valueFromCString(&values[0].value, name);
+    values[1].name = api.runtimePath("real_default"); // off, until the user locks the parameter
+    api.valueFromFloat(&values[1].value, 0.f);
+    values[2].name = api.runtimePath("view_param");
+    api.valueFromInt(&values[2].value, 1);
+    values[3].name = api.runtimePath("units");
+    api.valueFromCString(&values[3].value, "list");
+    values[4].name = api.runtimePath("listitems");
+    api.valueFromCString(&values[4].value, "off/on");
 }
 
 void appendDescription(RawVector& vector, void* tree)
@@ -79,6 +100,34 @@ void addModParamDescriptions(const ml::Api& api, RawVector* list)
         // what the stock code does with its six temporaries after the tree is built.
         const std::initializer_list<ml::NamedValue> items{
             description[0], description[1], description[2], description[3]
+        };
+
+        void* const tree = api.operatorNew(b203::kPropertyTreeSize);
+        api.propertyTreeCtor(tree, items);
+        for (ml::NamedValue& entry : description) {
+            api.valueDtor(&entry.value);
+        }
+
+        appendDescription(*list, tree);
+    }
+
+    // Their locks, as the second pass of buildSynthParameters makes one for every
+    // parameter it finds lockable (0x1940c–0x19938): the parameter's own name, then
+    // "/lock". That pass is over when the params hook runs, so the mod makes its own.
+    // The stock pass makes the name from the path's text (toText, 0x197b4) as a
+    // Value(TextFragment); the parameter descriptions make theirs as a Value(const
+    // char*) (0xb7f4). For one text the two are the same Value: strlen bytes, counted
+    // without a terminator.
+    for (size_t i = 0; i < 3; ++i) {
+        const std::string lockName = std::string(kModParamNames[i]) + "/lock";
+
+        std::array<ml::NamedValue, kLockDescriptionValueCount> description{};
+        makeLockDescription(api, description, lockName.c_str());
+
+        // Built and destroyed as the parameters' trees above are: from bitwise copies,
+        // through the objects that hold the Values.
+        const std::initializer_list<ml::NamedValue> items{
+            description[0], description[1], description[2], description[3], description[4]
         };
 
         void* const tree = api.operatorNew(b203::kPropertyTreeSize);

@@ -5,9 +5,9 @@
 // runtimePath is makePath. An entry gets a fake implementation when a test first
 // needs it; the entries left null here are realFloatValueAtPath and valueEq.
 // realFloatValueAtPath is faked in osc_state_tests.cpp, the one place it is read, and
-// treeValueAt answers from the fake property trees below. addUniqueToggle and
-// addControlLabel build nothing and valueDtor frees nothing: each only records what
-// it was handed, in one of the lists in front of fakeApi.
+// treeValueAt answers from the fake property trees below. addUniqueToggle,
+// addControlLabel and propertyTreeCtor build nothing and valueDtor frees nothing: each
+// only records what it was handed, in one of the lists in front of fakeApi.
 //
 // Like the plugin's inline values, the fakes point dataPtr at the Value itself. A
 // bitwise copy of such a value keeps pointing at its original, which the plugin's
@@ -113,6 +113,20 @@ inline std::vector<LabelCall>& fakeLabelCalls()
     return calls;
 }
 
+// One call of the fake propertyTreeCtor: the tree it was to build, and the entries it
+// was handed, each as the fake addUniqueToggle found them.
+struct TreeCall {
+    void* tree = nullptr;
+    std::vector<NamedValueSnapshot> values;
+};
+
+// The calls of the fake propertyTreeCtor, in order.
+inline std::vector<TreeCall>& fakeTreeCalls()
+{
+    static std::vector<TreeCall> calls;
+    return calls;
+}
+
 // The Values the fake valueDtor was handed, in order.
 inline std::vector<Value*>& fakeDestroyedValues()
 {
@@ -125,6 +139,7 @@ inline void clearFakeCalls()
 {
     fakeToggleCalls().clear();
     fakeLabelCalls().clear();
+    fakeTreeCalls().clear();
     fakeDestroyedValues().clear();
 }
 
@@ -199,6 +214,18 @@ inline Api fakeApi()
     api.valueDtor = [](Value* v) { fakeDestroyedValues().push_back(v); };
 
     api.operatorNew = [](size_t bytes) -> void* { return std::malloc(bytes); };
+
+    // The tree is left as operatorNew gave it; only what it was to be built from is kept.
+    api.propertyTreeCtor = [](void* tree, const std::initializer_list<NamedValue>& entries) {
+        TreeCall call;
+        call.tree = tree;
+        for (const NamedValue& entry : entries) {
+            call.values.push_back(
+                {entry.name, snapshot(entry.value), static_cast<const Value*>(entry.value.dataPtr)}
+            );
+        }
+        fakeTreeCalls().push_back(std::move(call));
+    };
 
     // What the plugin answers for a path the tree lacks: one shared, default-constructed
     // Value, whose type is undefined.

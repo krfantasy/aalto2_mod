@@ -13,19 +13,16 @@
 // the ml::Api table a function is handed — read by the probe, called by addOscToggles
 // — so the unit tests run it all against the fake table.
 
+#include "log.hpp"
 #include "ml_types.hpp"
 #include "ui_layout.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <string>
 
 namespace aalto2mod {
-
-// Where the probe's lines go: logLine in the plugin, a vector in the unit tests.
-using LogSink = std::function<void(const std::string&)>;
 
 // ---- the section rectangle ------------------------------------------------------------------
 

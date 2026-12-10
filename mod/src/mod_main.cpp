@@ -1,6 +1,7 @@
 #include "hooks.hpp"
 #include "log.hpp"
 #include "ml_types.hpp"
+#include "move_list.hpp"
 #include "osc_state.hpp"
 #include "params.hpp"
 #include "probe.hpp"
@@ -12,7 +13,7 @@
 #include <string>
 #include <unistd.h>
 
-// The stubs of the six hooks and the resume addresses they load, C linkage so
+// The stubs of the seven hooks and the resume addresses they load, C linkage so
 // the assembly references the plain names. mod_main.cpp fills each global in
 // before its hook is installed: the plugin's load address is random per run and
 // must not be baked into the stubs as movz/movk immediates.
@@ -23,12 +24,14 @@ uint64_t g_aalto2mod_after_core_resume = 0;
 uint64_t g_aalto2mod_core_timbre_resume = 0;
 uint64_t g_aalto2mod_timbre_meter_resume = 0;
 uint64_t g_aalto2mod_osc_ui_resume = 0;
+uint64_t g_aalto2mod_move_list_resume = 0;
 void aalto2mod_stub_ctor();
 void aalto2mod_stub_voice();
 void aalto2mod_stub_after_core();
 void aalto2mod_stub_core_timbre();
 void aalto2mod_stub_timbre_meter();
 void aalto2mod_stub_osc_ui();
+void aalto2mod_stub_move_list();
 }
 
 namespace {
@@ -66,7 +69,8 @@ void installHooks()
     // change failed and how.
     if (!aalto2mod::protectionChangesWork(g_cave.next)) {
         aalto2mod::logLine(
-            "skip params, voice, after-core, timbre, timbre-meter and osc-ui: nothing is installed"
+            "skip params, voice, after-core, timbre, timbre-meter, osc-ui and move-list: nothing "
+            "is installed"
         );
         return;
     }
@@ -97,8 +101,9 @@ void installHooks()
     aalto2mod::readUiProbeFlag();
 
     // The later hooks install only on top of the params hook: without the parameters
-    // they would read, the stock behavior is the safe state. That goes for the GUI hook
-    // too: what belongs on its panel are the toggles of the three parameters.
+    // they would read, the stock behavior is the safe state. That goes for the two GUI
+    // hooks too: what belongs on the panel are the toggles of the three parameters, and
+    // in the popups' list are the parameters themselves.
     if (g_paramsInstalled) {
         g_aalto2mod_voice_resume = base + aalto2mod::b203::kReturnVoice;
         const aalto2mod::HookSpec voice{
@@ -142,6 +147,17 @@ void installHooks()
         };
         const bool oscUiInstalled = aalto2mod::installHook(oscUi, g_cave);
         aalto2mod::logLine(oscUiInstalled ? "installed osc-ui" : "skip osc-ui");
+
+        // The popups' arrows. The list it adds the three parameters to is the plugin's
+        // own, and an entry whose parameter has no widget to open a popup of is stepped
+        // over (findAdjacentEligibleParam, 0x1582cc), so this hook stands on its own.
+        g_aalto2mod_move_list_resume = base + aalto2mod::b203::kReturnMoveList;
+        const aalto2mod::HookSpec moveList{
+            base + aalto2mod::b203::kSiteMoveList, aalto2mod::b203::kWordMoveList,
+            reinterpret_cast<const void*>(&aalto2mod_stub_move_list), "move-list"
+        };
+        const bool moveListInstalled = aalto2mod::installHook(moveList, g_cave);
+        aalto2mod::logLine(moveListInstalled ? "installed move-list" : "skip move-list");
     }
 }
 

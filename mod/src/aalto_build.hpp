@@ -84,6 +84,15 @@ inline constexpr uint32_t kSiteOscUi = 0x6b7dc; // ldur x8, [x29, #-0xa8]
 inline constexpr uint32_t kWordOscUi = 0xf85583a8;
 inline constexpr uint32_t kReturnOscUi = 0x6b7e0;
 
+// The first instruction of AaltoSynthView::setupWidgets. makeWidgets has just stored
+// the list of parameter paths that the popups' arrows step through (0x7870c–0x78714,
+// kViewMoveListOffset) and calls setupWidgets as its last act (0x793a8), which is the
+// only call of it in the slice: no branch leads to its entry either. x0 is the view,
+// the function's only argument. See "The move-list site" in the research notes.
+inline constexpr uint32_t kSiteMoveList = 0x73324; // stp d11, d10, [sp, #-0x80]!
+inline constexpr uint32_t kWordMoveList = 0x6db82beb;
+inline constexpr uint32_t kReturnMoveList = 0x73328;
+
 // ---- Plugin functions, called by absolute address --------------------------------------------
 // Never call these directly. They are reached through one table of function pointers,
 // so that code built on them can be tested against a fake.
@@ -280,6 +289,22 @@ inline constexpr uint32_t kCollectionOffset = 0x210;
 inline constexpr uint32_t kLabelCollectionOffset = 0x218;
 // A widget's PropertyTree, constructed at widget + 8 (0x58acc).
 inline constexpr uint32_t kWidgetPropertyTreeOffset = 8;
+
+// The popups' list of parameters. ml::PopupsLayer is a base of the view at this
+// offset: the view's constructor builds it there (0x4f2c0).
+inline constexpr uint32_t kViewPopupsLayerOffset = 0x6e8;
+// The layer keeps a std::vector<ml::Path> at this offset of its own: the parameters a
+// popup's arrows move it along. findAdjacentEligibleParam reads the vector's three
+// pointers there on every lookup (0x157ef4–0x157f00), and the layer's destructor frees
+// its buffer with operator delete (0x83220–0x8322c).
+inline constexpr uint32_t kPopupsLayerMoveListOffset = 0x5f0;
+// The same vector from the view, where makeWidgets stores the list it makes from
+// kStockMoveListSize parameter names (0x786f0–0x78714). Nothing else in the slice
+// writes it, so a list the move-list hook grew lives until the view is destroyed.
+// The elements are ml::Path, kPathSize bytes each.
+inline constexpr uint32_t kViewMoveListOffset =
+    kViewPopupsLayerOffset + kPopupsLayerMoveListOffset; // 0xcd8
+inline constexpr uint32_t kStockMoveListSize = 88;
 
 // The three floats every stock toggle is made from (makeInputWidgets, 0x5bed0–0x5bf18):
 // the width and the height of its bounds rectangle, and its `size`. All three are in

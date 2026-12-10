@@ -13,6 +13,7 @@ add_library(aalto2mod_core STATIC
   src/voice.cpp
   src/core_hooks.cpp
   src/ui.cpp
+  src/move_list.cpp
 )
 target_include_directories(aalto2mod_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(aalto2mod_core PRIVATE -Wall -Wextra)
@@ -24,6 +25,7 @@ add_executable(aalto2mod_tests
   tests/hooks_test_stub.S
   tests/ml_types_tests.cpp
   tests/params_tests.cpp
+  tests/move_list_tests.cpp
   tests/osc_state_tests.cpp
   tests/dsp_tests.cpp
   tests/ui_tests.cpp

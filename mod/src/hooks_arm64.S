@@ -270,3 +270,39 @@ _aalto2mod_stub_osc_ui:
     adrp    x16, _g_aalto2mod_osc_ui_resume@PAGE
     ldr     x16, [x16, _g_aalto2mod_osc_ui_resume@PAGEOFF]
     br      x16
+
+// The move-list hook stub. installHook replaces the word at kSiteMoveList (0x73324,
+// `stp d11, d10, [sp, #-0x80]!`, the first instruction of AaltoSynthView::setupWidgets)
+// with a branch to a cave veneer, and the veneer jumps here. makeWidgets calls
+// setupWidgets once, as its last act (0x793a8), just after it stored the list of
+// parameter paths that the popups' arrows step through (0x7870c–0x78714); no other
+// call or branch in the slice reaches the function's entry. The hook runs once per
+// plugin instance, when the editor is first built. That is the GUI thread: the C entry
+// may allocate and log.
+//
+// Register state at the site, which is the entry of the function:
+// - x0 is the view, the function's only argument. It is saved below and restored: the
+//   C entry takes it too, and its result in x0 is nothing.
+// - x30 is the return address into makeWidgets (0x793ac), live at the entry of any
+//   function. It is saved below and restored, so the bl in between may clobber it.
+// - Every other caller-saved register belongs to makeWidgets, which is done with them:
+//   after the call it loads x8 and x9 afresh (0x793ac, 0x793b0), compares, and then
+//   restores its callee-saved registers from its own frame. It reads no vector register
+//   either, and its first branch follows its own cmp. The callee-saved registers are
+//   the C entry's to leave alone, and the stock state of them reaches setupWidgets
+//   as it should: its prologue below the resume point saves whatever they hold.
+// - sp is 16-byte aligned, as at any function entry, and the push below keeps it so.
+    .align 2
+    .globl _aalto2mod_stub_move_list
+_aalto2mod_stub_move_list:
+    // One 16-byte push, so sp stays 16-byte aligned for the C entry. x0 still holds
+    // the view for the call.
+    stp     x0, x30, [sp, #-16]!
+    bl      _onSetupWidgets
+    ldp     x0, x30, [sp], #16
+    // The displaced instruction: the first push of the prologue.
+    stp     d11, d10, [sp, #-0x80]!
+    // Resume at kReturnMoveList (0x73328).
+    adrp    x16, _g_aalto2mod_move_list_resume@PAGE
+    ldr     x16, [x16, _g_aalto2mod_move_list_resume@PAGEOFF]
+    br      x16

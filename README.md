@@ -40,6 +40,12 @@ timbre routes change nothing.
   left to right, in the bottom row of the Complex Oscillator between the MODULATOR and
   CARRIER labels. The square is the control; clicking its caption does not toggle, as
   with the stock toggles. No stock widget is moved.
+- **Their popups are as a stock toggle's.** Right-click one for the popup every control
+  has. In it `locks` and the two arrows are enabled, as they are for a stock toggle such
+  as `loop`: a lock left on keeps a preset from overwriting the parameter, and the
+  toggle is then drawn with the plugin's lock icon. The arrows step from the
+  oscillator's `mod out` through `am`, `timbre` and `fm` on to the gate, and back.
+  Checked in the editor host; not yet looked at in Live.
 - Switching AM or timbre during a held note is a crossfade, without a click: about 8 ms
   for AM; for timbre about 40 ms in all, the plugin's own smoothing of the fold stage
   included.
@@ -173,7 +179,7 @@ holds for no other build.
 
 - The tooling accepts that build alone. It checks the whole binary's SHA-256 before it
   copies or patches anything, and the install and restore scripts refuse any other.
-- The dylib checks each of its six hook sites for the instruction word it expects and
+- The dylib checks each of its seven hook sites for the instruction word it expects and
   skips a hook whose site holds another word. `/tmp/aalto2mod.log` then has a `skip …`
   line where an installed hook gives `installed …`.
 - A vendor update replaces the plugin with a build that all of this refuses. The mod

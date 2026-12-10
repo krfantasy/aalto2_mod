@@ -49,22 +49,25 @@ displaced instruction, which is that same word, and continues at "Return to".
 | after-core | `0x17a66c` | `0x52800009` | `mov w9, #0` | `0x17a670` | `aalto::AaltoOscillator::operator()` |
 | timbre-meter | `0x2866c` | `0x9132a108` | `add x8, x8, #0xca8` | `0x28670` | `AaltoSynth::processVoice(int, Voice const&, …)` |
 | osc-ui | `0x6b7dc` | `0xf85583a8` | `ldur x8, [x29, #-0xa8]` | `0x6b7e0` | `AaltoSynthView::makeOscWidgets(ml::Rect)` |
+| move-list | `0x73324` | `0x6db82beb` | `stp d11, d10, [sp, #-0x80]!` | `0x73328` | `AaltoSynthView::setupWidgets()` |
 
 Every return point is four bytes past its site, but the voice hook's. The two stock
 instructions after the voice site put the oscillator's input block into `x1`
 (`0x27c18`, `0x27c1c`) and the call is `0x27c20`: the hook's C entry returns the block
 the oscillator is to read, the stub moves it into `x1`, and the stub resumes at the call.
 The osc-ui site is the stack-protector load at the single normal exit of
-`makeOscWidgets`; see "The osc-ui site" below.
+`makeOscWidgets`; see "The osc-ui site" below. The move-list site is the first
+instruction of `setupWidgets`; see "The move-list site" below.
 
-There are six hook sites. The site `0x17665c` in `AaltoOscillator::processCore`, first
+There are seven hook sites. The site `0x17665c` in `AaltoOscillator::processCore`, first
 taken for the FM gate, is not one: the gate is the voice hook's work, which has the
 oscillator called with a copy of its input block in which the index row is zero
 (`gatedInput` in `mod/src/osc_state.cpp`). (Corrected on 2026-12-08: this table listed
 that site as a sixth hook. The same day the gate stopped zeroing the index row in the
 plugin's own block, which it had done until then: "The modulation meter" below says
 why.) The timbre-meter site was added the same day: it stands after the oscillator
-stage of `processVoice`, and "The modulation display" below says what it is for.
+stage of `processVoice`, and "The modulation display" below says what it is for. The
+move-list site was added on 2026-12-10.
 
 ## Plugin functions called by absolute address
 
@@ -232,6 +235,15 @@ Calling convention, as it matters for the mod:
   editor host; the first two are not the pixel size of a grid cell. The size of a label
   made by `addControlLabel` is two floats at `+ 0xe98`, and what is added to its
   position two floats at `+ 0xeb0`. The numbers are in `docs/ui-geometry.md`.
+- `view + 0x6e8` is the `ml::PopupsLayer`, a base of the view: the constructor builds it
+  there (`add x0, x0, #0x6e8` at `0x4f2c0`). At its own `+ 0x5f0`, so at `view + 0xcd8`,
+  it keeps a `std::vector<ml::Path>`: the parameters a popup's arrows move it along.
+  `makeWidgets` stores the list there (`0x7870c`–`0x78714`) and nothing else in the slice
+  writes it. See "The move-list site".
+- `ml::Path` is 128 bytes, of which `ml::runtimePath(char const*)` zeroes the first 122:
+  the 15 hashes, `size` and `copy` (`0x2778e4`–`0x2778fc`). It leaves the last six bytes
+  as it finds them, so two paths made from one text can differ there, and a path is
+  compared by `size` and the hashes alone.
 
 **Register liveness** at the hook return points, caller-saved registers only, read before
 written:
@@ -247,6 +259,9 @@ written:
 - params, `0x8454`: none. The displaced load supplies `x19` and `x20`.
 - osc-ui, `0x6b7e0`: `x8`, which the displaced load supplies. `x9` is written before it
   is read and the first branch follows its own `cmp`.
+- move-list, `0x73328`: none besides `x0` and `x30`, which the entry of a function always
+  has live, its only argument and its return address. The stub saves both and restores
+  them around its call.
 
 ## Corrections to the handoff
 
@@ -290,6 +305,41 @@ written:
    0.125 for them (`docs/ui-geometry.md`). A widget's `bounds` are in cells too; the
    pixel scale is applied when the widget is drawn.
 
+7. **`buildSynthParameters` ends with a pass that makes a lock for every lockable
+   parameter.** Correction 3 stops at the list of descriptions. Once that list is
+   complete, a second pass (`0x19404`–`0x1994c`) walks it: for each description that
+   `ml::paramIsLockable` (`0x1645a4`) accepts, at `0x1948c`, it reads the `name` value
+   (`0x19508`–`0x19510`) and makes a path of it (`0x1951c`). Then, for each path
+   collected, it makes one more description, `<name>/lock`:
+
+   | Property | Value | Made at |
+   |---|---|---|
+   | `name` | the path as a text, by `toText('/')` | `0x197b4`–`0x197d0` |
+   | `real_default` | float 0.0 | `0x197e0`–`0x197f4` |
+   | `view_param` | int 1 | `0x19804`–`0x19818` |
+   | `units` | text `list` | `0x19828`–`0x19840` |
+   | `listitems` | text `off/on` | `0x19850`–`0x19868` |
+
+   The tree is `operator new(0x58)` and `ml::PropertyTree`'s constructor (`0x19874`–
+   `0x19884`), appended to the same vector (`0x198a0`–`0x19938`). The `view_param` is
+   what keeps a lock from getting a lock of its own: `paramIsLockable` answers false for
+   a description that has it. The params hook sits after that pass, at `0x8450`, so the
+   three mod parameters get no lock from the plugin; the hook appends the three of
+   them itself, in `mod/src/params.cpp`.
+
+   A text `ml::Value` holds `strlen` bytes and no terminator, and `sizeInBytes` is that
+   count. `ml::Value::Value(char const*)` calls `strlen` (`0x28892c`), copies just that
+   many bytes and, for a long text, allocates just that many (`0x288948`–`0x288988`);
+   `ml::Value::Value(ml::TextFragment const&)` uses `lengthInBytes()`, which is `strlen`
+   too (`0x27e5e0`–`0x27e5e8`). So for one text the two constructors make the same
+   Value, and the stock pass's `name` and the mod's are alike. `getTextValue()`
+   (`0x288bc0`) is what adds a terminator, by making a `TextFragment` of the bytes. (The
+   fake table of the unit tests, `mod/tests/fake_api.hpp`, stores the terminator and
+   counts it; nothing in the mod depends on the difference.)
+
+8. **The popups' arrows step through a list of parameter paths that is literal in
+   `makeWidgets`.** See "The move-list site".
+
 ## The osc-ui site
 
 Facts about `0x6b7dc` that the panel work depends on. The site was moved here from
@@ -320,6 +370,88 @@ Facts about `0x6b7dc` that the panel work depends on. The site was moved here fr
   `0x69dc4` and `0x69f2c`, early and before the rest of the panel exists. There `x19` and
   `x20` are the callee's own values: the root node of the widget tree (`0x6bda8`) and the
   `SVGImage` just allocated (`0x6bde0`).
+
+## The move-list site
+
+Facts about `0x73324` that the popups' `locks` button and arrows depend on. The site was
+added on 2026-12-10, after the popups of the three mod parameters showed both greyed out
+where a stock toggle's popup shows them enabled.
+
+**The popup.** A control whose `trigger_popup` is set asks `ml::PopupsLayer` for a popup
+when it is right-clicked. The popup is one widget, `ml::PopupParamUtils`
+(`0x112a24`), named `param_popup`. Its home page has four buttons, `lfo_button`,
+`locks_button`, `learn_button` and `number_button`, and its title bar has `back`, `close`,
+`move_prev` and `move_next`.
+
+- **`locks`.** `PopupsLayer::sendParamsToPopup` (`0x154f40`) enables a sub-widget of the
+  popup whose param extends the popup's parameter only when the processor has a
+  description for that path: `ml::findParamDesc` (`0x157a38`) is called at `0x155a68`,
+  and `enabled` becomes 0 (`0x155b4c`–`0x155bf0`) or 1 (`0x1562ac`). The lock widget's
+  param is `<parameter>/lock`, so the button depends on correction 7. A page button is
+  enabled only when its page holds an enabled widget with a param: the lambda `$_0` of
+  `PopupParamUtils::handleMessage` (`0x12654c`) writes `enabled` at `+0x126db8` and
+  `+0x126e48`.
+- **The arrows.** `PopupsLayer::sendMoveEligibility` (`0x15655c`) shows them when the list
+  is not empty (`set_prop/show_move_buttons`, `0x1565ec`–`0x1566d8`). It then tells the
+  popup, for each of the four categories, whether a neighbour exists:
+  `set_prop/movable_<category>` with `lfoable`, `learnable`, `lockable` and `any`
+  (`0x1566f4`–`0x156970`). The popup's own `move_category` is `lockable`
+  (`0x115244`–`0x115260`).
+
+**The list.** A `std::vector<ml::Path>` of the `ml::PopupsLayer`, which is a base of the
+view at `+ 0x6e8`; the vector is at the layer's `+ 0x5f0`, so at `view + 0xcd8`.
+
+- `makeWidgets()` holds 88 parameter names as texts and makes a path of each with
+  `ml::runtimePath(char const*)` (`0x7591c`–`0x78690`), one 128-byte path per name, in its
+  frame at `sp + 0x580`. Then `operator new(0x2c00)`, which is 88 × 128 (`0x78690`), a copy
+  (`0x786a8`–`0x786e0`), and the three pointers go into the vector (`0x7870c`–`0x78714`),
+  a buffer found there being freed first (`0x786f0`–`0x78708`).
+- The 88 names, in order: `scale_file`; `input/voices`, `drift`, `bend`, `glide`,
+  `unison`, `mod`; `seq/host`; `seq/loop`, `trig`, `rate`, `ratio`, `steps`, `offset`,
+  `value0` … `value15`, `pw`, `pulse_delay`, `glide`, `value_delay`, `accent`, `range`,
+  `quantize`; `lfo/shape`, `noise`, `level`, `freq`; `env1/delay`, `repeat`, `attack`,
+  `decay`, `sustain`, `release`, `level`, `xvel`; `env2/` the same eight with `xenv1`
+  before the last, so nine; `osc/noise`, `ratio`, `offset`, `index`, `timbre`, `pitch`,
+  `waveshape`, `carrier_out`, `mod_out`; `gate/level`, `q`, `decay`, `mode`;
+  `delay/input`, `peakfreq`, `drive`, `peakres`, `feedback`, `frequency`, `wet_out`,
+  `dry_out`; `filter/mix`, `cutoff`, `q`, `out`; `out/reverb`, `reverb_size`, `pan_x`,
+  `pan_y`, `gain`.
+- `PopupsLayer::findAdjacentEligibleParam` (`0x157eb8`) reads the vector's pointers on
+  every lookup (`0x157ef4`–`0x157ef8`) and needs two paths at least (`0x157f04`). It finds
+  the popup's parameter in the list by `size` and hashes (`0x157f8c`–`0x157fc4`), and
+  returns nothing when the list does not hold it (`0x157f0c`). From there it steps away,
+  around the end of the list (`0x157fdc`–`0x157ff4`). A candidate counts when the
+  processor has a description for it (`ml::findParamDesc`, `0x15803c`), it fits the
+  category, and a widget with `trigger_popup` opens its popup (`ml::findTriggerWidget`,
+  `0x1582cc`). A category other than `any` and `lockable` is read as a property of the
+  description (`0x15813c`–`0x1581cc`); `lockable` is `ml::paramIsLockable`
+  (`0x158114`–`0x158138`); `any` accepts `lfoable`, `learnable` or `lockable`
+  (`0x158054`–`0x15829c`).
+- Nothing else in the slice writes the vector. `handlePopupClose` (`0x156d9c`) clears the
+  layer's target, the path at `+ 0x118`, the path at `+ 0x608` and the word at `+ 0x688`
+  (`0x156eb4`–`0x156f28`): `x8` is `this + 0x98` there, from the pre-indexed store at
+  `0x156edc`, so the store to `[x8, #0x5f0]` at `0x156f28` is to `+ 0x688`. `~PopupsLayer`
+  (`0x83204`) frees the buffer with operator delete and runs no element destructor
+  (`0x83220`–`0x8322c`).
+
+**The site.**
+
+- `0x73324` is the first instruction of `AaltoSynthView::setupWidgets()`. Its prologue
+  saves `d11`, `d10`, then `d9`, `d8`, `x28` … `x19`, `x29`, `x30` (`0x73324`–`0x73340`),
+  sets `x29 = sp + 0x70` and takes `0x450` bytes (`0x73344`, `0x73348`), and keeps the
+  view in `x19` (`0x7334c`).
+- `makeWidgets()` is its only caller: `bl` at `0x793a8`, with `x0 = x19` from `0x793a4`.
+  It is the last call of `makeWidgets`; the canary check (`0x793ac`–`0x793c0`) and the
+  epilogue follow. No branch in the slice targets `0x73324`.
+- `makeWidgets` calls `makeOscWidgets` at `0x758b0`, makes the list, and then calls
+  `setupWidgets`. The osc-ui hook therefore runs before the list exists, and this site is
+  the first place where the list stands.
+- At the site `x0` is the view, the function's only argument, and `x30` the return
+  address. Every other caller-saved register belongs to `makeWidgets`, which reads none
+  of them after the call, and no vector register either.
+
+The constants are in `mod/src/aalto_build.hpp` ("The popups' list of parameters"), and
+what the hook does with them is in `mod/src/move_list.hpp`.
 
 ## The modulation meter
 
@@ -579,6 +711,62 @@ Measured the same day under the debugger, with the synthesizer's byte at `+ 0x1f
   ways at three instants, 44.1 and 96 kHz, blocks of 32 and 128, two other notes. All 73
   are identical. The same for six renders with the editor byte set under the debugger,
   so that the store ran in each block.
+
+Re-checked on 2026-12-10 for the popups' `locks` button and arrows, read-only, on the
+thin slice:
+
+- The word at `0x73324` and the one after it, straight from the file; that the listing
+  has one reference to `0x73324`, the `bl` at `0x793a8`; and that the canary check and
+  the epilogue of `makeWidgets` are all that follows it.
+- The second pass of `buildSynthParameters`, instruction by instruction (correction 7);
+  that `0x2cc77c` is the `strlen` stub, so that both constructors of a text `ml::Value`
+  store `strlen` bytes and no terminator; and that `getTextValue()` makes a
+  `TextFragment` of them.
+- How `makeWidgets` makes the list, and that `0x2c00` is 88 paths. Of every instruction
+  in the listing that addresses `+ 0xcd8`, `+ 0xce0`, `+ 0xce8`, `+ 0x5f0`, `+ 0x5f8` or
+  `+ 0x600` of a register, the stores into the vector are `makeWidgets`' (`0x786f0`–
+  `0x78714`) and, on the layer, the store to `+ 0x5f8` before its buffer is freed, in
+  the constructor's cleanup (`0x50844`) and in the destructor (`0x83228`).
+- `findAdjacentEligibleParam`, `sendMoveEligibility`, `handlePopupClose` and the
+  popup's constructor, at the addresses "The move-list site" cites.
+
+Read in the SDK's `editorhost` under the debugger, with breakpoints at `0x155078` (the
+popup's parameter and the whole list), `0x157eb8` and `0x157f20` (each lookup of a
+neighbour and its result), `0x1582f4` and `0x15870c` (`findTriggerWidget`), and at the
+store that follows a lookup of `enabled` (`0x1b3d50`, then `ml::Value::operator=` at
+`0x28847c`):
+
+- Before the change, for the popup of `osc/am`: the processor has its description and
+  `paramIsLockable` answers 1, the list has the 88 stock paths, all four lookups of a
+  neighbour return nothing, the popup's sub-widgets get `enabled = 0`, the home buttons
+  get 0, 0, 0, 1 in their order `lfo_button`, `locks_button`, `learn_button`,
+  `number_button`, and both arrows 0. For `seq/loop` the same run: `seq/loop/lock` is
+  found and its widget gets 1, the home buttons 0, 1, 0, 1, and the lookup for
+  `lockable` finds `seq/trig`, so both arrows get 1.
+- After it: the hook logs `88 -> 91 params`, and the list in memory reads
+  `[66] osc/mod_out`, `[67] osc/am`, `[68] osc/timbre_mod`, `[69] osc/fm`,
+  `[70] gate/level`.
+
+Seen the same day in the `editorhost`, with the window captured at twice its size and
+the darkest pixel of each item of a popup sampled:
+
+| Item | `seq/loop` | `osc/am` | `osc/timbre_mod` | `osc/fm` |
+|---|---|---|---|---|
+| `back`, `LFO`, `learn` | 129, 155, 198 | 129, 155, 198 | 129, 155, 198 | 129, 155, 198 |
+| `close`, `locks`, `num`, both arrows | 12, 38, 79 | 12, 38, 79 | 12, 38, 79 | 12, 38, 79 |
+
+The first row is the greyed-out ink, the second the enabled one. And by clicking: the
+`locks` page of `osc/am` shows `[ off ]`, then `[ on ]` after a click on it; → goes
+`am`, `timbre`, `fm`, the gate's `level` dial, and ← comes back the same way, and from
+`am` on to the oscillator's `mod_out` toggle; with the lock on, the `am` toggle is drawn
+with the plugin's lock icon. With `am` on and locked, loading the stock preset "4 voice
+long pluck" leaves it on and locked. With the lock off, loading "aalto piano lo" sets
+`am` back to off, drawn as the `timbre` toggle is.
+
+The same way, with the editor's window closed by its red button and breakpoints at the
+layer's destructor: `~PopupsLayer` ran once, found 91 paths in a buffer of capacity 176,
+which is the hook's, and freed that buffer's address (`0x8322c`); the host exited with
+status 0.
 
 ## Hosting facts (Task 4, the offline harness)
 
