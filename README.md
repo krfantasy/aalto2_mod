@@ -1,9 +1,46 @@
 # aalto2mod
 
 FM, AM and timbre toggles for Aalto 2. A binary mod of the owner's own licensed copy of
-Madrona Labs Aalto 2 (VST3, build 2.0.3, Apple Silicon), for **personal use only**: do not
-distribute it, neither the modded plugin nor the backup of the vendor's bundle. The
-licence code is untouched.
+Madrona Labs Aalto 2 (VST3, build 2.0.3, Apple Silicon), built **for learning**: a
+worked, end-to-end showcase of what plugin modding is, from reading a shipped binary to
+a re-signed bundle that a bit-identity test suite vouches for ("Why this repository
+exists" below). For **personal use only**: do not distribute it, neither the modded
+plugin nor the backup of the vendor's bundle. The licence code is untouched.
+
+## Why this repository exists
+
+This is a learning project. It was built to work out, and then show, what modding a
+shipped plugin actually takes — the whole path is in the repository, so the method can
+be read start to finish:
+
+- **Reverse engineering.** `docs/research/aalto-2.0.3-arm64.md` is the map of the
+  vendor binary: the structures, the oscillator call, the GUI builder, the hook sites,
+  and the corrections the probe later made to the first reading. Addresses were read
+  with a disassembler and checked against the running plugin.
+- **Measurement over guesswork.** `tools/probe_oscillator.py` renders scenarios through
+  the real plugin and dumps the oscillator's input and output buffers call by call;
+  `docs/probe-results.md` records what the binary was measured to do — the input rows,
+  the real parameter units, the vactrol-style release of its own depth smoothing that
+  the mod's smoother then borrowed.
+- **The patch.** One added load command pulls a dylib into a copy of the vendor's
+  bundle. Five hooks, at seven sites each checked against the instruction word it
+  expects, hand moments of the plugin's audio and UI paths to the dylib through branch
+  stubs in the binary's own code cave; the patched pages are made writable, changed,
+  and made executable again; the bundle is re-signed ad hoc.
+- **State for the audio thread.** The routes need per-oscillator memory: a lock-free
+  table of 256 entries claimed by one compare-exchange, and on the audio thread no
+  allocation, no lock, no logging, no throwing — ever.
+- **UI and parameters in a closed binary.** The three toggles are real VST3 parameters
+  (automatable, saved in presets) drawn with the plugin's own widget classes, with the
+  stock popup — locks and arrows — working.
+- **Proof.** An offline VST3 harness (`harness/`) renders notes through the real modded
+  plugin and the pristine one and compares them bit for bit; the suite pins every claim
+  in this README — the routes, the crossfades, the toggle edges, the state round trips
+  — to a test that runs before any install.
+
+The result is three new toggles in a closed commercial binary, installed alongside the
+vendor's plugin, undoable with one script — and, more usefully to the next reader, a
+complete worked example of the method.
 
 ## What it adds
 
@@ -46,9 +83,13 @@ timbre routes change nothing.
   toggle is then drawn with the plugin's lock icon. The arrows step from the
   oscillator's `mod out` through `am`, `timbre` and `fm` on to the gate, and back.
   Checked in the editor host; not yet looked at in Live.
-- Switching AM or timbre during a held note is a crossfade, without a click: about 8 ms
-  for AM; for timbre about 40 ms in all, the plugin's own smoothing of the fold stage
-  included.
+- Switching AM or timbre during a held note is a crossfade, without a click, through a
+  vactrol-style smoother: fast attack, slow release, after the vactrols of the Buchla
+  259 this oscillator descends from and Aalto's own depth smoothing, whose release rate
+  the pristine binary was measured for (`mod/src/dsp_facts.hpp` has the numbers and
+  where they came from). In over about 3 ms, out over about 10 ms, and exactly dry
+  about 145 ms after the switch-off — then the route stops running until it is needed
+  again.
 
 ## What you need
 
@@ -97,7 +138,9 @@ The suite checks the mod outside Live. In Live 13 Beta the mod was checked on
 reordered: Live loads the plugin with all five hooks installed, and the page protection
 the hooks need works in Live. Confirmed there by ear and eye: the toggles, the three
 routes, switching AM or timbre during a held note, the saved toggle states and the stock
-presets behave as described above. Any trouble in Live is undone with
+presets behave as described above. The commits after that build (`41d689f`'s popups,
+`daf3607`'s vactrol smoother) pass the same offline suite; give each new build the same
+listen in Live before trusting it. Any trouble in Live is undone with
 `tools/restore_original.sh` ("Troubleshooting").
 
 ## The editor without Live
@@ -198,18 +241,23 @@ holds for no other build.
   stays where the knob is.
 - **AM at exactly a 1:1 ratio, in phase, gives a DC offset.** Carrier times modulator is
   a one-sided signal then (mean +0.100 at full depth, measured). Nothing removes it.
-- **The 8 ms crossfades are counted in oscillator-core samples** (96,000 per second), so
-  they scale with the host's sample rate: about 8.7 ms at 44.1 kHz, 4 ms at 96 kHz. No
-  click at any rate.
+- **The smoother's rates are counted in oscillator-core samples** (96,000 per second),
+  so they scale with the host's sample rate: at 44.1 kHz the attack is about 3.3 ms and
+  the release about 11.3 ms; at 96 kHz, 1.5 and 5.2 ms. No click at any rate, and the
+  fade to exactly dry scales the same way: about 157 ms at 44.1 kHz, 72 ms at 96 kHz,
+  145 ms at 48 kHz.
 - **Switching timbre on in a held note makes a brief level swell** at full mod index:
-  about +29 % for 10 ms. No click.
+  about +16 % above the settled level for some 5 ms, measured with one-period RMS
+  windows. No click. At the full knob the toggle also steps the loudness itself, dry to
+  swept, by about +43 % over the smoother's attack — the swept sound is simply the
+  louder one.
 - **One instance holds four entries of a table of 256.** An entry is reused once its
   oscillator has not been processed for a second, so loading and unloading instances
   does not fill the table. More than 64 instances processed at the same time have to
   share it: an oscillator that loses its entry then starts its AM or timbre crossfade
   over. One thing remains: an instance that starts within that second at the address
-  of one that had AM or timbre on carries the rest of that fade-out (110 ms at the
-  most), and it is heard only if a note sounds in that time.
+  of one that had AM or timbre on carries the rest of that fade-out (about 145 ms at
+  the most, 48 kHz), and it is heard only if a note sounds in that time.
 - **The toggles are additions to the oscillator panel.** No stock widget is moved.
   Clicking a caption's text does not toggle: its square is the control, as with the
   stock toggles.
