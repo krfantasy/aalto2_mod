@@ -14,8 +14,10 @@
 // destructor treats as an interior heap pointer — so values must be destroyed only
 // through the object that holds them, the way params.cpp does.
 
+#include "dsp.hpp"
 #include "ml_types.hpp"
 
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -171,6 +173,51 @@ inline Value& fakeProperty(const void* tree, const char* name)
     return fakePropertyStore()[std::make_pair(tree, makePath(name).elements[0])];
 }
 
+// ---- The fake ml::Vactrol ---------------------------------------------------------------------
+
+// The plugin's two vactrol functions as its code reads in build 2.0.3: calcCoeffs at
+// 0x166d3c and process at 0x166e14 (docs/research/aalto-2.0.3-arm64.md, "ml::Vactrol").
+// Float arithmetic in the order the instructions give it, fused where their fmadd and
+// fmla fuse. The routes run the plugin's own functions in production; these are for the
+// unit tests, which hold them to a double-precision reference of the same formulas
+// (dsp_tests.cpp).
+
+// 2pi as the plugin's literal, 0x40c90fdb. Each coefficient is a one-pole's for its
+// cutoff: 800 Hz, 15.2 Hz and 0.152 Hz at rateScale 1.
+constexpr float kFakeTwoPi = 6.2831855f;
+
+inline void fakeVactrolCalcCoeffs(void* self)
+{
+    auto& v = *static_cast<Vactrol*>(self);
+    v.coefUp = std::sinf(0.16f / std::fma(1e-4f, v.rateScale, 1e-4f) * kFakeTwoPi * v.oneOverRate);
+    v.coefDown =
+        std::sinf(0.16f / std::fma(0.01f, v.rateScale, 5e-4f) * kFakeTwoPi * v.oneOverRate);
+    v.coefScale = std::sinf(v.oneOverRate * (0.16f / (v.rateScale + 0.05f) * kFakeTwoPi));
+    v.level = 0.5f;
+    v.two = 2.f;
+}
+
+inline float fakeVactrolProcess(void* self, float x)
+{
+    auto& v = *static_cast<Vactrol*>(self);
+    const float distance = x - v.y;
+    const float dir = distance < 0.f ? -1.f : 1.f; // falling or rising
+    // How dark the cell is: 0 while y is above level, 1 at y zero.
+    float dark = (v.level - v.y) * v.two;
+    if (dark > 1.f) {
+        dark = 1.f;
+    }
+    if (dark < 0.f) {
+        dark = 0.f;
+    }
+    const float fall = std::fma(v.coefDown, 1.f - dark, v.coefScale * dark);
+    const float k = 0.5f * std::fma(1.f - dir, fall, v.coefUp * (dir + 1.f));
+    v.y = std::fma(k, distance, v.y);
+    return v.y;
+}
+
+// ---- The fake table ---------------------------------------------------------------------------
+
 inline Api fakeApi()
 {
     Api api{};
@@ -269,6 +316,9 @@ inline Api fakeApi()
         }
         fakeLabelCalls().push_back(std::move(call));
     };
+
+    api.vactrolCalcCoeffs = fakeVactrolCalcCoeffs;
+    api.vactrolProcess = fakeVactrolProcess;
 
     return api;
 }

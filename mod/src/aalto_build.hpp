@@ -126,6 +126,19 @@ inline constexpr uint32_t kFnAddUniqueToggle = 0x5d57c;
 inline constexpr uint32_t kFnAddControlLabel = 0x59418;
 // operator new(unsigned long): its entry in __stubs, not the function itself.
 inline constexpr uint32_t kFnOperatorNew = 0x2cc194;
+// void ml::Vactrol::calcCoeffs(): from rateScale and oneOverRate, through three sinf
+// calls, the rate of the rise, of the release and of the release in the dark, and the
+// level the release begins to slow at, with its steepness. Touches nothing else of the
+// object. Its one caller is AaltoOscillator::setSampleRate, twice.
+inline constexpr uint32_t kFnVactrolCalcCoeffs = 0x166d3c;
+// float ml::Vactrol::process(float): x0 the object, s0 the sample, s0 back the value.
+// Reads the object's rates and its value and writes its value: nothing else. Nothing in
+// the pristine binary branches to it: the oscillator takes the same step from the
+// block form, ml::Vactrol::operator()(const ml::SignalBlockArrayBase&), at 0x166e80,
+// which loops it over 64 samples. A route has one value a sample to step, so the mod
+// calls this one; that the two agree where they run is measured (osc_state.hpp,
+// tuneVactrols).
+inline constexpr uint32_t kFnVactrolProcess = 0x166e14;
 
 // ---- ml:: object layouts --------------------------------------------------------------------
 
@@ -144,6 +157,22 @@ inline constexpr uint32_t kPathCopyOffset = 121; // copy
 
 inline constexpr uint32_t kNamedValueSize = 192;  // a Path name, then a Value value
 inline constexpr uint32_t kPropertyTreeSize = 88; // one Tree<ml::Value>
+
+// The ml::Vactrol, 32 bytes in eight floats. Two sit in AaltoOscillator, at +0xe0 and
+// +0x100, and its operator() runs each over the 64 host samples of a row, once per
+// voice block: the second on its row 4, the timbre, which reaches processCore as in2
+// (0x177f70), and the first on its row 3, the index, which reaches it as in7, the FM
+// depth (0x178160). The layout is mirrored by aalto2mod::Vactrol in dsp.hpp;
+// osc_state.hpp asserts it.
+inline constexpr uint32_t kVactrolSize = 32;
+// The oneOverRate of the oscillator's first vactrol: AaltoOscillator::setSampleRate
+// stores 1 over the sample rate it was given there, then calls calcCoeffs
+// (`str s10, [x19, #0xe4]` at 0x176484). The rate is the host's: AaltoSynth::setSampleRate
+// hands the oscillator the same float it hands the LFO, the envelopes and the gate
+// (`fmov s0, s8` at 0x1e3d0). Measured in the offline harness, read from the oscillator
+// itself: 1/44100, 1/48000 and 1/96000 at those host rates, and coefUp 0.113734052,
+// 0.104528464 and 0.0523359589.
+inline constexpr uint32_t kOscVactrolOneOverRate = 0xe4;
 
 // A Tree is its own root node: a std::map, then the value.
 inline constexpr uint32_t kTreeMapSize = 24;

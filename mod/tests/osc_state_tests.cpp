@@ -72,7 +72,7 @@ TEST(refreshOscState_reads_the_four_paths_from_the_store)
     alignas(16) unsigned char synthBytes[aalto2mod::b203::kSynthParamStore + 16] = {};
     const void* const synth = synthBytes;
     const void* const osc = synthBytes + aalto2mod::b203::kSynthParamStore + 8;
-    aalto2mod::OscState st{osc, 0, -1.f, -1.f, -1.f, -1.f, {0.f}, {0.f}, 0.f, 0.f, false, {}};
+    aalto2mod::OscState st{osc, 0, -1.f, -1.f, -1.f, -1.f, {}, {}, 0.f, 0.f, 0.f, false, {}};
 
     aalto2mod::refreshOscState(api, st, synth);
 
@@ -108,24 +108,49 @@ const void* oscillator(size_t i)
     return reinterpret_cast<const void*>(0x1000 + 0x10 * i);
 }
 
-// Whether every value of the entry is zero, the two smoothers included: what a new
-// owner starts from.
+// The eight floats of a vactrol, to write and to compare one by one.
+float* words(aalto2mod::Vactrol& v)
+{
+    return reinterpret_cast<float*>(&v);
+}
+
+const float* words(const aalto2mod::Vactrol& v)
+{
+    return reinterpret_cast<const float*>(&v);
+}
+
+// What a reset leaves in an entry's vactrol: as the plugin's constructor leaves it
+// (0x166d0c: rateScale 1, and zero where it writes and where it does not), and so
+// tuned for nothing: every rate zero.
+bool isConstructed(const aalto2mod::Vactrol& v)
+{
+    return v.rateScale == 1.f && v.oneOverRate == 0.f && v.coefUp == 0.f && v.coefDown == 0.f &&
+           v.coefScale == 0.f && v.level == 0.f && v.two == 0.f && v.y == 0.f;
+}
+
+// Whether every value of the entry is as a new owner starts from it: the knob values
+// and the meter at zero, and the two vactrols as the plugin constructs them.
 bool isReset(const OscState& entry)
 {
     return entry.fm == 0.f && entry.am == 0.f && entry.timbreMod == 0.f && entry.index == 0.f &&
-           entry.amSmoother.y == 0.f && entry.tmSmoother.y == 0.f && entry.tmMeterMin == 0.f &&
-           entry.tmMeterMax == 0.f && !entry.tmMeterValid;
+           isConstructed(entry.amVactrol) && isConstructed(entry.tmVactrol) &&
+           entry.vactrolOneOverRate == 0.f && entry.tmMeterMin == 0.f && entry.tmMeterMax == 0.f &&
+           !entry.tmMeterValid;
 }
 
-// Gives every value of the entry a number of its own, so that a reset shows on each.
+// Gives every value of the entry a number of its own, so that a reset shows on each:
+// every word of the vactrols, and the rate they are said to be tuned for.
 void writeValues(OscState& entry)
 {
     entry.fm = 1.f;
     entry.am = 2.f;
     entry.timbreMod = 3.f;
     entry.index = 4.f;
-    entry.amSmoother.y = 0.25f;
-    entry.tmSmoother.y = 0.5f;
+    for (size_t i = 0; i < 8; ++i) {
+        words(entry.amVactrol)[i] = 0.1f * static_cast<float>(i + 1);
+        words(entry.tmVactrol)[i] = 0.1f * static_cast<float>(i + 9);
+    }
+    entry.vactrolOneOverRate = 1.75f;
     entry.tmMeterMin = 5.f;
     entry.tmMeterMax = 6.f;
     entry.tmMeterValid = true;
@@ -134,9 +159,18 @@ void writeValues(OscState& entry)
 // Whether the entry still holds what writeValues wrote into it.
 bool keepsValues(const OscState& entry)
 {
-    return entry.fm == 1.f && entry.am == 2.f && entry.timbreMod == 3.f && entry.index == 4.f &&
-           entry.amSmoother.y == 0.25f && entry.tmSmoother.y == 0.5f && entry.tmMeterMin == 5.f &&
-           entry.tmMeterMax == 6.f && entry.tmMeterValid;
+    if (!(entry.fm == 1.f && entry.am == 2.f && entry.timbreMod == 3.f && entry.index == 4.f &&
+          entry.vactrolOneOverRate == 1.75f && entry.tmMeterMin == 5.f && entry.tmMeterMax == 6.f &&
+          entry.tmMeterValid)) {
+        return false;
+    }
+    for (size_t i = 0; i < 8; ++i) {
+        if (words(entry.amVactrol)[i] != 0.1f * static_cast<float>(i + 1) ||
+            words(entry.tmVactrol)[i] != 0.1f * static_cast<float>(i + 9)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -398,10 +432,11 @@ const int kOsc = 0; // an address for the entry's owner; the gate never looks at
 
 // An entry at the full index knob, `fm` as given and the other two toggles on: the
 // case where the gate has something to do, and where it must leave everything alone.
+// Its vactrols are zero, tuned for nothing: the gate never looks at them.
 aalto2mod::OscState stateWithFm(float fm)
 {
-    return aalto2mod::OscState{&kOsc, 0,     fm,  1.f, 1.f,   aalto2mod::kIndexFullScale,
-                               {0.f}, {0.f}, 0.f, 0.f, false, {}};
+    return aalto2mod::OscState{&kOsc, 0,   fm,  1.f,   1.f, aalto2mod::kIndexFullScale, {}, {},
+                               0.f,   0.f, 0.f, false, {}};
 }
 
 constexpr float kZeros[kFloatsPerRow] = {}; // +0.0, bit for bit
@@ -436,8 +471,8 @@ TEST(fmGateCloses_only_when_fm_is_off)
         for (float timbreMod : {0.f, 0.5f, 1.f}) {
             for (float index : {0.f, 5.5f, aalto2mod::kIndexFullScale}) {
                 const auto state = [&](float fm) {
-                    return aalto2mod::OscState{&kOsc, 0,     fm,  am,  timbreMod, index,
-                                               {0.f}, {0.f}, 0.f, 0.f, false,     {}};
+                    return aalto2mod::OscState{&kOsc, 0,   fm,  am,  timbreMod, index, {},
+                                               {},    0.f, 0.f, 0.f, false,     {}};
                 };
                 CHECK(aalto2mod::fmGateCloses(state(0.f)));
                 CHECK(aalto2mod::fmGateCloses(state(0.49f)));
@@ -580,30 +615,200 @@ TEST(gatedInput_returns_a_copy_the_oscillator_can_load)
     }
 }
 
-// ---- The after-core hook ---------------------------------------------------------------------
+// ---- The routes' vactrols --------------------------------------------------------------------
 
 namespace {
 
-// The crossfade factor after `samples` smoother steps from `start` toward `target`,
-// by the smoother's formula and in double: the reference the float code is held to.
-// Rising takes the attack rate, falling the release rate, and the direction never
-// flips mid-ramp.
-double rampedTo(double start, double target, size_t samples)
+// The fake table, built once: what the stubs hand the hooks is the plugin's own.
+const aalto2mod::ml::Api& api()
 {
-    const double k = target > start ? static_cast<double>(aalto2mod::kAttackPerSample)
-                                    : static_cast<double>(aalto2mod::kReleasePerSample);
+    static const aalto2mod::ml::Api table = aalto2mod::ml::fakeApi();
+    return table;
+}
+
+// A 48 kHz host, the rate the offline harness runs at by default.
+constexpr float kHostRate = 48000.f;
+
+// The fake calcCoeffs, counted: tuneVactrols is to call it twice for a rate and never
+// again while the rate is the same.
+int g_calcCoeffsCalls = 0;
+
+void countingCalcCoeffs(void* self)
+{
+    ++g_calcCoeffsCalls;
+    aalto2mod::ml::fakeVactrolCalcCoeffs(self);
+}
+
+// One step of the plugin's process in double, by the rates of the float vactrol `v`:
+// the reference the float code is held to (dsp_tests.cpp has the same one).
+double steppedOnce(double y, double target, const aalto2mod::Vactrol& v)
+{
+    const double distance = target - y;
+    const double dir = distance < 0.0 ? -1.0 : 1.0;
+    const double dark =
+        std::clamp((static_cast<double>(v.level) - y) * static_cast<double>(v.two), 0.0, 1.0);
+    const double fall =
+        static_cast<double>(v.coefDown) * (1.0 - dark) + static_cast<double>(v.coefScale) * dark;
+    const double k = 0.5 * ((1.0 - dir) * fall + static_cast<double>(v.coefUp) * (dir + 1.0));
+    return k * distance + y;
+}
+
+// The value of the vactrol `v` after one whole core call toward `target`, in double.
+double sweptTo(double start, double target, const aalto2mod::Vactrol& v)
+{
     double r = start;
-    for (size_t i = 0; i < samples; ++i) {
-        r += k * (target - r);
+    for (size_t i = 0; i < kFloatsPerRow; ++i) {
+        r = steppedOnce(r, target, v);
     }
     return r;
 }
 
 } // namespace
 
+// AaltoOscillator::setSampleRate stores 1 over the sample rate it was given at +0xe4 of
+// the oscillator, the oneOverRate of its first vactrol, and calls calcCoeffs
+// (`str s10, [x19, #0xe4]` at 0x176484); AaltoSynth::setSampleRate gives it the host's
+// (`fmov s0, s8` at 0x1e3d0). The mod reads its rate from that store.
+TEST(oscillatorOneOverRate_reads_the_plugins_own_store)
+{
+    CHECK_EQ(aalto2mod::b203::kOscVactrolOneOverRate, 0xe4u);
+    static_assert(aalto2mod::b203::kOscVactrolOneOverRate % alignof(float) == 0);
+
+    alignas(16) unsigned char osc[aalto2mod::b203::kOscVactrolOneOverRate + sizeof(float)] = {};
+    CHECK_EQ(aalto2mod::oscillatorOneOverRate(osc), 0.f); // nothing stored yet
+    const float stored = 1.f / 44100.f;
+    std::memcpy(osc + 0xe4, &stored, sizeof stored);
+    CHECK_EQ(aalto2mod::oscillatorOneOverRate(osc), stored);
+}
+
+TEST(tuneVactrols_tunes_both_vactrols_for_the_core_rate)
+{
+    static unsigned char oscStorage[16] = {}; // an address no test before used
+    const void* const osc = oscStorage;
+    aalto2mod::OscState& st = aalto2mod::stateFor(osc);
+    aalto2mod::ml::Api counting = api();
+    counting.vactrolCalcCoeffs = &countingCalcCoeffs;
+
+    // A new entry is as the plugin constructs its vactrols, tuned for nothing.
+    CHECK(isReset(st));
+
+    // A rate that is not a finite positive number tunes nothing: none yet, below zero,
+    // not a number, infinite.
+    g_calcCoeffsCalls = 0;
+    for (
+        float none :
+        {0.f, -1.f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()}
+    ) {
+        aalto2mod::tuneVactrols(st, none, counting);
+        CHECK(isReset(st));
+    }
+    CHECK_EQ(g_calcCoeffsCalls, 0);
+
+    // Tuned for a 48 kHz host. A route steps its vactrol twice per host sample, so the
+    // vactrols are tuned for the core rate, half the host's oneOverRate, and what the
+    // plugin's calcCoeffs makes of that is what it made in the offline harness: the
+    // numbers of dsp_tests.cpp, "the reference vactrol is tuned as the plugin tunes one".
+    aalto2mod::tuneVactrols(st, 1.f / kHostRate, counting);
+    CHECK_EQ(g_calcCoeffsCalls, 2);
+    CHECK_EQ(st.vactrolOneOverRate, 1.f / 96000.f);
+    for (const aalto2mod::Vactrol& v : {st.amVactrol, st.tmVactrol}) {
+        CHECK_EQ(v.rateScale, 1.f);
+        CHECK_EQ(v.oneOverRate, 1.f / 96000.f);
+        CHECK_NEAR(v.coefUp, 0.0523359589f, 1e-9f);
+        CHECK_NEAR(v.coefDown, 0.000997330993f, 1e-12f);
+        CHECK_NEAR(v.coefScale, 9.97331063e-06f, 1e-13f);
+        CHECK_EQ(v.level, 0.5f);
+        CHECK_EQ(v.two, 2.f);
+        CHECK_EQ(v.y, 0.f);
+    }
+    CHECK_EQ(std::memcmp(&st.amVactrol, &st.tmVactrol, sizeof(aalto2mod::Vactrol)), 0);
+    // The rest of the entry is not the tuning's to touch.
+    CHECK_EQ(st.osc, osc);
+    CHECK_EQ(st.fm, 0.f);
+    CHECK(!st.tmMeterValid);
+
+    // The same rate again: nothing is computed.
+    st.amVactrol.y = 0.75f;
+    aalto2mod::tuneVactrols(st, 1.f / kHostRate, counting);
+    CHECK_EQ(g_calcCoeffsCalls, 2);
+    CHECK_EQ(st.amVactrol.y, 0.75f);
+
+    // Another rate: tuned anew, both, and what each vactrol stands at is kept, so that a
+    // fade in the course of a rate change goes on from where it is.
+    st.tmVactrol.y = 0.25f;
+    g_calcCoeffsCalls = 0;
+    aalto2mod::tuneVactrols(st, 1.f / 96000.f, counting);
+    CHECK_EQ(g_calcCoeffsCalls, 2);
+    CHECK_EQ(st.vactrolOneOverRate, 1.f / 192000.f);
+    CHECK_EQ(st.amVactrol.oneOverRate, 1.f / 192000.f);
+    CHECK_EQ(st.tmVactrol.oneOverRate, 1.f / 192000.f);
+    CHECK_NEAR(st.amVactrol.coefUp, 0.02617695f, 1e-9f);
+    CHECK_NEAR(st.tmVactrol.coefUp, 0.02617695f, 1e-9f);
+    CHECK_EQ(st.amVactrol.y, 0.75f);
+    CHECK_EQ(st.tmVactrol.y, 0.25f);
+
+    // A rate that is none, with the entry tuned: the tuning stays, and nothing is computed.
+    g_calcCoeffsCalls = 0;
+    aalto2mod::tuneVactrols(st, 0.f, counting);
+    CHECK_EQ(g_calcCoeffsCalls, 0);
+    CHECK_EQ(st.vactrolOneOverRate, 1.f / 192000.f);
+}
+
+// An entry that was never tuned moves its crossfades by nothing. Its routes are switched
+// on and run, and write nothing: dry, and never a sample the least bit different.
+TEST(the_routes_of_an_untuned_entry_stay_dry)
+{
+    static unsigned char oscStorage[16] = {}; // an address no test before used
+    const void* const osc = oscStorage;
+    aalto2mod::OscState& st = aalto2mod::stateFor(osc);
+    CHECK(isReset(st));
+    st.am = 1.f;
+    st.timbreMod = 1.f;
+    st.index = aalto2mod::kIndexFullScale;
+
+    alignas(16) float block[kFloatsPerRow];
+    alignas(16) float before[kFloatsPerRow];
+    alignas(16) float mod[kFloatsPerRow];
+    for (size_t i = 0; i < kFloatsPerRow; ++i) {
+        block[i] = patternAt(i) / 64.f; // the pattern, within the range of a timbre
+        mod[i] = static_cast<float>(i) / 32.f - 1.f;
+    }
+    std::memcpy(before, block, sizeof before);
+
+    for (int call = 0; call < 4; ++call) {
+        aalto2mod::afterCore(block, nullptr, mod, nullptr, osc, api());
+        aalto2mod::timbreMod(block, mod, osc, api());
+    }
+    CHECK_EQ(firstDifference(block, before, kFloatsPerRow), kFloatsPerRow);
+    CHECK_EQ(st.amVactrol.y, 0.f);
+    CHECK_EQ(st.tmVactrol.y, 0.f);
+    // The meter is folded all the same, of the block the core is about to read: the
+    // knob's own value, untouched. The pattern rises, so its first sample is the least
+    // and its last the greatest.
+    CHECK(st.tmMeterValid);
+    CHECK_EQ(st.tmMeterMin, before[0]);
+    CHECK_EQ(st.tmMeterMax, before[kFloatsPerRow - 1]);
+}
+
+// ---- The after-core hook ---------------------------------------------------------------------
+
+namespace {
+
+// The entry of `osc` in the production table, claimed as the voice hook claims it and
+// tuned as the voice hook then tunes it, for a 48 kHz host. The route hooks find the
+// entry by pointer afterwards.
+aalto2mod::OscState& claimedAndTuned(const void* osc)
+{
+    aalto2mod::OscState& st = aalto2mod::stateFor(osc);
+    aalto2mod::tuneVactrols(st, 1.f / kHostRate, api());
+    return st;
+}
+
+} // namespace
+
 // The hook finds its oscillator's entry by pointer and never claims one. So the entry
-// is claimed here first, with stateFor as the voice hook claims it, and the hook is
-// called for the same oscillator.
+// is claimed here first, with stateFor as the voice hook claims it and tuned as the
+// voice hook tunes it, and the hook is called for the same oscillator.
 TEST(afterCore_runs_the_am_route_while_it_is_on_or_fading_out)
 {
     // The buffers of one core call: the carrier the core wrote, and the modulator it
@@ -616,13 +821,13 @@ TEST(afterCore_runs_the_am_route_while_it_is_on_or_fading_out)
     }
 
     // The oscillator, and the entry claimed for it: a new one, so everything in it is
-    // zero. in7 and the frame are null: the probe is off, and nothing else in the hook
-    // reads them.
+    // zero but the vactrols, tuned as above. in7 and the frame are null: the probe is
+    // off, and nothing else in the hook reads them.
     static unsigned char oscStorage[16] = {}; // an address no test before used
     const void* const osc = oscStorage;
-    aalto2mod::OscState& st = aalto2mod::stateFor(osc);
+    aalto2mod::OscState& st = claimedAndTuned(osc);
     CHECK_EQ(st.osc, osc);
-    CHECK_EQ(st.amSmoother.y, 0.f);
+    CHECK_EQ(st.amVactrol.y, 0.f);
 
     // One core call for the owner, its AM toggle at `am` and its index knob at `index`
     // (what refreshOscState would have read into the entry), over a fresh copy of the
@@ -634,21 +839,18 @@ TEST(afterCore_runs_the_am_route_while_it_is_on_or_fading_out)
             carrier[i] = patternAt(i);
         }
         std::memcpy(before, carrier, sizeof before);
-        aalto2mod::afterCore(carrier, nullptr, mod, nullptr, osc);
+        aalto2mod::afterCore(carrier, nullptr, mod, nullptr, osc, api());
     };
     // The hook left the carrier as the core wrote it.
     const auto untouched = [&] {
         CHECK_EQ(firstDifference(carrier, before, kFloatsPerRow), kFloatsPerRow);
     };
     // The hook wrote the block by the crossfade, carrier * ((1 - r) + r * mod), with r
-    // one smoother step further per sample from `start` toward `target` — the attack
-    // rate rising, the release rate falling.
+    // one vactrol step further per sample from `start` toward `target`.
     const auto crossfadedFrom = [&](double start, double target) {
-        const double k = target > start ? static_cast<double>(aalto2mod::kAttackPerSample)
-                                        : static_cast<double>(aalto2mod::kReleasePerSample);
         double r = start;
         for (size_t i = 0; i < kFloatsPerRow; ++i) {
-            r += k * (target - r);
+            r = steppedOnce(r, target, st.amVactrol);
             const double expected = before[i] * ((1.0 - r) + r * mod[i]);
             // The float factor drifts from the double one by a few steps' rounding, and a
             // sample feels that in proportion to how far the crossfade can move it.
@@ -657,81 +859,85 @@ TEST(afterCore_runs_the_am_route_while_it_is_on_or_fading_out)
             CHECK_NEAR(carrier[i], expected, tolerance);
         }
     };
-    const auto nearY = [&](double expected) { CHECK_NEAR(st.amSmoother.y, expected, 1e-6); };
+    const auto nearY = [&](double expected) { CHECK_NEAR(st.amVactrol.y, expected, 1e-6); };
+    // The end of a fade: the vactrol exactly zero, in about 13,400 calls for the plugin's
+    // curve.
+    const size_t kFadeCalls = 20'000;
 
     // ---- Off, with the whole index knob behind it, and nothing to fade out: untouched ---
     call(0.f, aalto2mod::kIndexFullScale);
     untouched();
-    CHECK_EQ(st.amSmoother.y, 0.f);
+    CHECK_EQ(st.amVactrol.y, 0.f);
 
     // ---- On, with the knob at zero: nothing to modulate, nothing touched ---------------
     call(1.f, 0.f);
     untouched();
-    CHECK_EQ(st.amSmoother.y, 0.f);
+    CHECK_EQ(st.amVactrol.y, 0.f);
 
-    // ---- On, the knob full: the crossfade starts from zero and ramps toward 1 ----------
+    // ---- On, the knob full: the crossfade starts from zero and rises toward 1 -----------
     call(1.f, aalto2mod::kIndexFullScale);
     crossfadedFrom(0.0, 1.0);
-    nearY(rampedTo(0.0, 1.0, kFloatsPerRow));
+    nearY(sweptTo(0.0, 1.0, st.amVactrol));
 
-    // ---- On, the knob at half: the crossfade now aims at half the depth ----------------
-    const float yFull = st.amSmoother.y;
+    // ---- On, the knob at half: the crossfade now falls toward half the depth ------------
+    const float yFull = st.amVactrol.y;
     call(1.f, aalto2mod::kIndexFullScale / 2);
     crossfadedFrom(yFull, 0.5);
-    nearY(rampedTo(yFull, 0.5, kFloatsPerRow));
-    const float yHalf = st.amSmoother.y;
+    nearY(sweptTo(yFull, 0.5, st.amVactrol));
+    const float yHalf = st.amVactrol.y;
 
     // ---- Switched off with the crossfade up: the route keeps running, back to dry. Not
     // cut off, which would leave the crossfade standing, and not left standing either. --
     call(0.f, aalto2mod::kIndexFullScale);
     crossfadedFrom(yHalf, 0.0);
-    nearY(rampedTo(yHalf, 0.0, kFloatsPerRow));
-    const float yFading = st.amSmoother.y;
+    nearY(sweptTo(yHalf, 0.0, st.amVactrol));
+    const float yFading = st.amVactrol.y;
     CHECK(yFading != 0.f);
     CHECK(yFading < yHalf);
 
     // ---- Still on, the knob down to zero: the same fade --------------------------------
     call(1.f, 0.f);
     crossfadedFrom(yFading, 0.0);
-    nearY(rampedTo(yFading, 0.0, kFloatsPerRow));
-    const float yLower = st.amSmoother.y;
+    nearY(sweptTo(yFading, 0.0, st.amVactrol));
+    const float yLower = st.amVactrol.y;
     CHECK(yLower != 0.f);
     CHECK(yLower < yFading);
 
     // ---- The toggle's threshold: from half on the route is on, below half it is off ----
     call(0.5f, aalto2mod::kIndexFullScale);
     crossfadedFrom(yLower, 1.0);
-    const float yRising = st.amSmoother.y;
+    const float yRising = st.amVactrol.y;
     CHECK(yRising > yLower);
     call(0.49f, aalto2mod::kIndexFullScale);
     crossfadedFrom(yRising, 0.0);
-    CHECK(st.amSmoother.y < yRising);
+    CHECK(st.amVactrol.y < yRising);
 
     // ---- The end of the fade with the toggle off: exactly zero, and from then on
     // nothing is written ---------------------------------------------------------------
     size_t calls = 0;
-    while (st.amSmoother.y != 0.f && calls < 1000) {
+    while (st.amVactrol.y != 0.f && calls < kFadeCalls) {
         call(0.f, aalto2mod::kIndexFullScale);
         ++calls;
     }
-    CHECK(calls < 1000);
-    CHECK_EQ(st.amSmoother.y, 0.f);
+    CHECK(calls < kFadeCalls);
+    CHECK(calls > 10'000);
+    CHECK_EQ(st.amVactrol.y, 0.f);
     call(0.f, aalto2mod::kIndexFullScale);
     untouched();
-    CHECK_EQ(st.amSmoother.y, 0.f);
+    CHECK_EQ(st.amVactrol.y, 0.f);
 
     // ---- The same end with the toggle on and the knob at zero --------------------------
     for (size_t block = 0; block < 128; ++block) {
         call(1.f, aalto2mod::kIndexFullScale);
     }
-    CHECK(st.amSmoother.y > 0.99f);
+    CHECK(st.amVactrol.y > 0.99f);
     calls = 0;
-    while (st.amSmoother.y != 0.f && calls < 1000) {
+    while (st.amVactrol.y != 0.f && calls < kFadeCalls) {
         call(1.f, 0.f);
         ++calls;
     }
-    CHECK(calls < 1000);
-    CHECK_EQ(st.amSmoother.y, 0.f);
+    CHECK(calls < kFadeCalls);
+    CHECK_EQ(st.amVactrol.y, 0.f);
     call(1.f, 0.f);
     untouched();
 }
@@ -754,7 +960,7 @@ TEST(afterCore_leaves_the_carrier_alone_while_the_oscillator_has_no_entry)
     }
     std::memcpy(before, carrier, sizeof before);
 
-    aalto2mod::afterCore(carrier, nullptr, mod, nullptr, osc);
+    aalto2mod::afterCore(carrier, nullptr, mod, nullptr, osc, api());
     CHECK_EQ(firstDifference(carrier, before, kFloatsPerRow), kFloatsPerRow);
     // The hook claimed nothing for it either.
     CHECK_EQ(aalto2mod::lookupState(osc), nullptr);
@@ -762,10 +968,10 @@ TEST(afterCore_leaves_the_carrier_alone_while_the_oscillator_has_no_entry)
     // The same call does write the carrier of an oscillator whose entry says the route
     // is on: these are buffers the route acts on.
     static unsigned char routed[16] = {};
-    aalto2mod::OscState& st = aalto2mod::stateFor(routed);
+    aalto2mod::OscState& st = claimedAndTuned(routed);
     st.am = 1.f;
     st.index = aalto2mod::kIndexFullScale;
-    aalto2mod::afterCore(carrier, nullptr, mod, nullptr, routed);
+    aalto2mod::afterCore(carrier, nullptr, mod, nullptr, routed, api());
     CHECK(firstDifference(carrier, before, kFloatsPerRow) < kFloatsPerRow);
 }
 
@@ -783,9 +989,9 @@ float clampedAt(size_t i)
 } // namespace
 
 // The hook finds its oscillator's entry by pointer and never claims one. So the entry
-// is claimed here first, with stateFor as the voice hook claims it, and the hook is
-// called for the same oscillator. The test gives the entry its own toggle and index
-// values and checks that the sweep starts at zero.
+// is claimed here first, with stateFor as the voice hook claims it, tuned as the
+// voice hook tunes it, and the hook is called for the same oscillator. The test gives
+// the entry its own toggle and index values and checks that the sweep starts at zero.
 TEST(timbreMod_runs_the_route_while_it_is_on_or_fading_out)
 {
     // The buffers of one core call at the site: the timbre the core is about to consume,
@@ -798,17 +1004,17 @@ TEST(timbreMod_runs_the_route_while_it_is_on_or_fading_out)
     }
 
     // The oscillator, and the entry claimed for it: a new one, so everything in it is
-    // zero.
+    // zero but the vactrols, tuned for a 48 kHz host.
     static unsigned char oscStorage[16] = {}; // an address no test before used
     const void* const osc = oscStorage;
-    aalto2mod::OscState& st = aalto2mod::stateFor(osc);
+    aalto2mod::OscState& st = claimedAndTuned(osc);
     CHECK_EQ(st.osc, osc);
-    CHECK_EQ(st.tmSmoother.y, 0.f);
+    CHECK_EQ(st.tmVactrol.y, 0.f);
     // Neither the FM nor the AM toggle has a say in the timbre route ...
     st.fm = 1.f;
     st.am = 1.f;
     // ... and the AM route's crossfade is not the timbre route's to move.
-    st.amSmoother.y = 0.5f;
+    st.amVactrol.y = 0.5f;
 
     // One core call for the owner, its timbre toggle at `toggle` and its index knob at
     // `index` (what refreshOscState would have read into the entry), over a fresh copy
@@ -821,30 +1027,31 @@ TEST(timbreMod_runs_the_route_while_it_is_on_or_fading_out)
             timbre[i] = clampable ? clampedAt(i) : 0.5f;
         }
         std::memcpy(before, timbre, sizeof before);
-        aalto2mod::timbreMod(timbre, mod, osc);
+        aalto2mod::timbreMod(timbre, mod, osc, api());
     };
     // The hook left the timbre as the resampler drew it, and has nothing to fade.
     const auto idle = [&](float toggle, float index) {
         call(toggle, index, true);
         CHECK_EQ(firstDifference(timbre, before, kFloatsPerRow), kFloatsPerRow);
-        CHECK_EQ(st.tmSmoother.y, 0.f);
+        CHECK_EQ(st.tmVactrol.y, 0.f);
     };
-    // The hook wrote the block by the sweep, clamp(0.5 + r * mod), with r one smoother
-    // step further per sample from `start` toward `target` — the attack rate rising,
-    // the release rate falling. The reference clamps like the route: at the attack
-    // rate the factor passes the ends of the knob's range within one call.
+    // The hook wrote the block by the sweep, clamp(0.5 + r * mod), with r one vactrol
+    // step further per sample from `start` toward `target`. The reference clamps like
+    // the route: within one call the factor passes the ends of the knob's range.
     const auto sweptFrom = [&](double start, double target) {
-        const double k = target > start ? static_cast<double>(aalto2mod::kAttackPerSample)
-                                        : static_cast<double>(aalto2mod::kReleasePerSample);
         double r = start;
         for (size_t i = 0; i < kFloatsPerRow; ++i) {
-            r += k * (target - r);
+            r = steppedOnce(r, target, st.tmVactrol);
             const double v = 0.5 + r * static_cast<double>(mod[i]);
             const double expected = !(v > 0.0) ? 0.0 : (v > 1.0 ? 1.0 : v);
             CHECK_NEAR(timbre[i], expected, 1e-6);
         }
     };
-    const auto nearY = [&](double expected) { CHECK_NEAR(st.tmSmoother.y, expected, 1e-6); };
+    // The vactrol's value after one whole call toward `target`.
+    const auto sweptY = [&](double start, double target) {
+        return sweptTo(start, target, st.tmVactrol);
+    };
+    const auto nearY = [&](double expected) { CHECK_NEAR(st.tmVactrol.y, expected, 1e-6); };
 
     // ---- Off, with the whole index knob behind it, and nothing to fade out --------------
     idle(0.f, aalto2mod::kIndexFullScale);
@@ -858,69 +1065,72 @@ TEST(timbreMod_runs_the_route_while_it_is_on_or_fading_out)
     // ---- On, the knob full: the sweep starts from zero and ramps toward its full size ---
     call(1.f, aalto2mod::kIndexFullScale, false);
     sweptFrom(0.0, 1.0);
-    nearY(rampedTo(0.0, 1.0, kFloatsPerRow));
+    nearY(sweptY(0.0, 1.0));
 
     // ---- On, the knob at half: the sweep now aims at half the depth ---------------------
-    const float yFull = st.tmSmoother.y;
+    const float yFull = st.tmVactrol.y;
     call(1.f, aalto2mod::kIndexFullScale / 2, false);
     sweptFrom(yFull, 0.5);
-    nearY(rampedTo(yFull, 0.5, kFloatsPerRow));
-    const float yHalf = st.tmSmoother.y;
+    nearY(sweptY(yFull, 0.5));
+    const float yHalf = st.tmVactrol.y;
 
     // ---- Switched off with the sweep up: the route keeps running, back to the knob. Not
     // cut off, which would leave the sweep standing, and not left standing either. --------
     call(0.f, aalto2mod::kIndexFullScale, false);
     sweptFrom(yHalf, 0.0);
-    nearY(rampedTo(yHalf, 0.0, kFloatsPerRow));
-    const float yFading = st.tmSmoother.y;
+    nearY(sweptY(yHalf, 0.0));
+    const float yFading = st.tmVactrol.y;
     CHECK(yFading != 0.f);
     CHECK(yFading < yHalf);
 
     // ---- Still on, the knob down to zero: the same fade ---------------------------------
     call(1.f, 0.f, false);
     sweptFrom(yFading, 0.0);
-    nearY(rampedTo(yFading, 0.0, kFloatsPerRow));
-    const float yLower = st.tmSmoother.y;
+    nearY(sweptY(yFading, 0.0));
+    const float yLower = st.tmVactrol.y;
     CHECK(yLower != 0.f);
     CHECK(yLower < yFading);
 
     // ---- The toggle's threshold: from half on the route is on, below half it is off -----
     call(0.5f, aalto2mod::kIndexFullScale, false);
     sweptFrom(yLower, 1.0);
-    const float yRising = st.tmSmoother.y;
+    const float yRising = st.tmVactrol.y;
     CHECK(yRising > yLower);
     call(0.49f, aalto2mod::kIndexFullScale, false);
     sweptFrom(yRising, 0.0);
-    CHECK(st.tmSmoother.y < yRising);
+    CHECK(st.tmVactrol.y < yRising);
 
-    // ---- The end of the fade with the toggle off: exactly zero, and from then on nothing
-    // is written --------------------------------------------------------------------------
+    // ---- The end of the fade with the toggle off: exactly zero, about 13,400 calls for
+    // the plugin's curve, and from then on nothing is written
+    // --------------------------------------------------------------------------
     size_t calls = 0;
-    while (st.tmSmoother.y != 0.f && calls < 1000) {
+    while (st.tmVactrol.y != 0.f && calls < 20'000) {
         call(0.f, aalto2mod::kIndexFullScale, false);
         ++calls;
     }
-    CHECK(calls < 1000);
-    CHECK_EQ(st.tmSmoother.y, 0.f);
+    CHECK(calls < 20'000);
+    CHECK(calls > 10'000);
+    CHECK_EQ(st.tmVactrol.y, 0.f);
     idle(0.f, aalto2mod::kIndexFullScale);
 
     // ---- The same end with the toggle on and the knob at zero ---------------------------
     for (size_t block = 0; block < 128; ++block) {
         call(1.f, aalto2mod::kIndexFullScale, false);
     }
-    CHECK(st.tmSmoother.y > 0.99f);
+    CHECK(st.tmVactrol.y > 0.99f);
     calls = 0;
-    while (st.tmSmoother.y != 0.f && calls < 1000) {
+    while (st.tmVactrol.y != 0.f && calls < 20'000) {
         call(1.f, 0.f, false);
         ++calls;
     }
-    CHECK(calls < 1000);
-    CHECK_EQ(st.tmSmoother.y, 0.f);
+    CHECK(calls < 20'000);
+    CHECK(calls > 10'000);
+    CHECK_EQ(st.tmVactrol.y, 0.f);
     idle(1.f, 0.f);
 
     // Through all of it, the AM route's crossfade is as it was left, and the entry is
     // still its oscillator's.
-    CHECK_EQ(st.amSmoother.y, 0.5f);
+    CHECK_EQ(st.amVactrol.y, 0.5f);
     CHECK_EQ(st.osc, osc);
 }
 
@@ -941,7 +1151,7 @@ TEST(timbreMod_leaves_the_timbre_alone_while_the_oscillator_has_no_entry)
     }
     std::memcpy(before, timbre, sizeof before);
 
-    aalto2mod::timbreMod(timbre, mod, osc);
+    aalto2mod::timbreMod(timbre, mod, osc, api());
     CHECK_EQ(firstDifference(timbre, before, kFloatsPerRow), kFloatsPerRow);
     // The hook claimed nothing for it either.
     CHECK_EQ(aalto2mod::lookupState(osc), nullptr);
@@ -949,10 +1159,10 @@ TEST(timbreMod_leaves_the_timbre_alone_while_the_oscillator_has_no_entry)
     // The same call does write the buffer of an oscillator whose entry says the route
     // is on: these are buffers the route acts on.
     static unsigned char routed[16] = {};
-    aalto2mod::OscState& st = aalto2mod::stateFor(routed);
+    aalto2mod::OscState& st = claimedAndTuned(routed);
     st.timbreMod = 1.f;
     st.index = aalto2mod::kIndexFullScale;
-    aalto2mod::timbreMod(timbre, mod, routed);
+    aalto2mod::timbreMod(timbre, mod, routed, api());
     CHECK(firstDifference(timbre, before, kFloatsPerRow) < kFloatsPerRow);
 }
 
@@ -1052,7 +1262,7 @@ void coreCall(
         timbre[i] = knob;
         mod[i] = high ? modHigh(i) : modLow(i);
     }
-    aalto2mod::timbreMod(timbre, mod, osc);
+    aalto2mod::timbreMod(timbre, mod, osc, api());
 }
 
 } // namespace
@@ -1084,7 +1294,7 @@ TEST(timbreMod_measures_the_route_over_the_whole_invocation)
 {
     static unsigned char oscStorage[16] = {}; // an address no test before used
     const void* const osc = oscStorage;
-    aalto2mod::OscState& st = aalto2mod::stateFor(osc);
+    aalto2mod::OscState& st = claimedAndTuned(osc);
     CHECK_EQ(st.osc, osc);
     CHECK(!st.tmMeterValid);
 
@@ -1162,7 +1372,7 @@ TEST(timbreMod_measures_the_route_over_the_whole_invocation)
     // ---- The hook takes the pair, and with it the invocation is over: the next one measures
     // afresh, and a call in which the route does not run measures nothing ----------------------
     takePair();
-    st.tmSmoother.y = 0.f;
+    st.tmVactrol.y = 0.f;
     coreCall(osc, st, 0.f, kFull, 0.5f, false, timbre);
     CHECK(!st.tmMeterValid);
     coreCall(osc, st, 1.f, kFull, 0.5f, false, timbre);
@@ -1179,7 +1389,7 @@ TEST(timbreMeter_stores_the_routes_pair_over_the_plugins)
 {
     static unsigned char oscStorage[16] = {}; // an address no test before used
     const void* const osc = oscStorage;
-    aalto2mod::OscState& st = aalto2mod::stateFor(osc);
+    aalto2mod::OscState& st = claimedAndTuned(osc);
 
     // The voice as the meter pass leaves it in this call: the knob at 0.5, and the editor
     // byte set as the prologue copies it while the editor is open.
@@ -1229,7 +1439,7 @@ TEST(timbreMeter_stores_an_invocations_pair_once)
     // call, nothing is to replace it: the pair of the invocation before is spent.
     static unsigned char oscStorage[16] = {}; // an address no test before used
     const void* const osc = oscStorage;
-    aalto2mod::OscState& st = aalto2mod::stateFor(osc);
+    aalto2mod::OscState& st = claimedAndTuned(osc);
 
     alignas(16) unsigned char voice[kVoiceBytes];
     alignas(16) unsigned char expected[kVoiceBytes];
@@ -1259,7 +1469,7 @@ TEST(timbreMeter_stores_an_invocations_pair_once)
     // The next call: the same buffers, the route switched off in it and its fade over,
     // the editor still open.
     st.timbreMod = 0.f;
-    st.tmSmoother.y = 0.f;
+    st.tmVactrol.y = 0.f;
     coreCall(osc, st, 0.f, kFull, 0.5f, true, timbre);
     CHECK(!st.tmMeterValid);
     fillVoice(voice, 0.5f, true);
@@ -1274,7 +1484,7 @@ TEST(timbreMeter_leaves_the_meters_as_the_plugin_left_them_while_the_editor_is_c
     // either: the route may run in that call, the voice stays as it is.
     static unsigned char oscStorage[16] = {}; // an address no test before used
     const void* const osc = oscStorage;
-    aalto2mod::OscState& st = aalto2mod::stateFor(osc);
+    aalto2mod::OscState& st = claimedAndTuned(osc);
 
     alignas(16) unsigned char voice[kVoiceBytes];
     alignas(16) unsigned char expected[kVoiceBytes];
@@ -1294,7 +1504,7 @@ TEST(timbreMeter_leaves_the_meters_as_the_plugin_left_them_while_the_editor_is_c
     // The editor opens. A call in which the route is idle has nothing to store ...
     voice[kStockEditorByte] = 1;
     expected[kStockEditorByte] = 1;
-    st.tmSmoother.y = 0.f; // the fade of the call before is over
+    st.tmVactrol.y = 0.f; // the fade of the call before is over
     coreCall(osc, st, 1.f, 0.f, 0.5f, false, timbre);
     CHECK(!st.tmMeterValid);
     aalto2mod::timbreMeter(osc, x19);
@@ -1333,7 +1543,7 @@ TEST(timbreMeter_leaves_the_voice_alone_while_no_pair_is_waiting)
     // An entry whose route did not run in the invocation: switched off, or on with the
     // knob at zero. The voice stays as it is.
     static unsigned char idle[16] = {};
-    aalto2mod::OscState& st = aalto2mod::stateFor(idle);
+    aalto2mod::OscState& st = claimedAndTuned(idle);
     coreCall(idle, st, 0.f, kFull, 0.5f, false, timbre);
     CHECK(!st.tmMeterValid);
     aalto2mod::timbreMeter(idle, x19);

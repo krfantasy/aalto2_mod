@@ -25,23 +25,26 @@ inline constexpr float kIndexFullScale = 11.f;
 // calls processCore twice, 64 core samples each: eight calls per host block.
 inline constexpr int kCoreCallsPerVoiceBlock =
     2; // 96,000 core samples per second per voice at 48 kHz
-// Aalto smooths its oscillator's depth-control inputs with a vactrol-style one-pole:
-// fast attack, slow release. Measured in the pristine binary by the FM-gate step
-// probe: the deviation input decays by a factor of 0.880 per 64-sample row after a
-// step — a release rate of 0.002 per sample at the 48,000 Hz voice rate, tau about
-// 10.4 ms — and the constant pair {0.002, 0.0016} sits at 0x2d02e0 in processVoice's
-// literal pool. The Aalto manual documents the same design ("it slews up much faster
-// than down"), and the Buchla 259 it descends from drives its modulation indices
-// through VTL5C3/2 vactrols (turn-on 3 ms, turn-off up to 50 ms). The mod's smoother
-// keeps that shape, one rate per direction, stated per core sample at 96,000 per
-// second:
+
+// The smoother of the AM and the timbre routes is the plugin's own ml::Vactrol, used
+// as AaltoOscillator uses the two it keeps: one for its index row, which reaches the
+// core as in7, and one for its timbre row, which reaches it as in2 (dsp.hpp has the
+// layout, aalto_build.hpp the two functions, and
+// docs/research/aalto-2.0.3-arm64.md, "ml::Vactrol", the use). The Aalto manual
+// documents the design ("it slews up much faster than down, and has a complex
+// nonlinear decay"); the Buchla 259 it descends from drives its modulation indices
+// through VTL5C3/2 vactrols.
 //
-//   attack  0.0035 (tau 288 core samples, about 3.0 ms — the VTL5C3/2's turn-on time
-//                   to 63 %; the vendor's own attack is faster, and this one keeps the
-//                   timbre route's onset as gentle as the part it is named after)
-//   release 0.001  (the vendor's 0.002 rescaled from the voice rate to the core rate;
-//                   tau 1000 core samples, about 10.4 ms)
-inline constexpr float kAttackPerSample = 0.0035f;
-inline constexpr float kReleasePerSample = 0.001f;
+// The plugin's vactrol steps once per host sample: the oscillator is called once per
+// voice block with 64 host samples to a row, and runs each of its two over that row,
+// tuned for the host rate. A route steps its copy once per core sample,
+// kCoreCallsPerVoiceBlock times per host sample. So the copy is tuned for the core
+// rate, one over the host rate divided by that count, and moves as far in a voice block
+// as the plugin's own does: the same curve in time, to within three parts in a thousand
+// while it rises and four in ten thousand while it falls. Measured on the plugin's own,
+// through the FM gate, which hands the oscillator its index row zeroed: at the end of
+// the first core call after the switch its vactrol stands at 0.9381 of where it stood,
+// at the end of the second at 0.8800 and of the fourth at 0.7745, and a route's at
+// 0.9381, 0.8801 and 0.7746 (dsp_tests.cpp).
 
 } // namespace aalto2mod

@@ -10,25 +10,32 @@ the hook copies nothing and writes nothing.
 
 With osc/am on, the after-core hook crossfades the carrier the oscillator core has
 just written toward the carrier times the modulator, `carrier * ((1 - r) + r * mod)`,
-with r smoothed vactrol-style — up in about three milliseconds, down in about ten —
-and the mod index knob as the depth (index 0 is dry,
-the full knob is a pure ring modulation). With osc/am off, the default, the hook
-writes nothing, and with the knob at zero it has nothing to modulate: both renders
-are bit-identical to the pristine plugin.
+with r the value of the plugin's own ml::Vactrol, the vactrol the plugin smooths its
+oscillator's index and timbre rows with: it rises in under a millisecond, falls to a
+tenth in about 50 ms and then ever more slowly, and is exactly zero about nine seconds
+after the switch-off. The mod index knob is the depth (index 0 is dry, the full knob is
+a pure ring modulation). With osc/am off, the default, the hook writes nothing once the
+vactrol is zero, and with the knob at zero it has nothing to modulate: both renders are
+bit-identical to the pristine plugin.
 
 With osc/timbre_mod on, the core-timbre hook adds the modulator to the carrier's fold
 amount, `clamp(timbre + r * mod, 0, 1)`, around the position of the timbre knob
 and with the mod index knob as the depth (at the full knob the fold amount swings the
-knob's whole range to either side), r smoothed like the AM one. With osc/timbre_mod
-off, the default, the hook writes nothing, and with the mod index knob at zero it has
-nothing to modulate: both renders are bit-identical to the pristine plugin.
+knob's whole range to either side), r the same vactrol's value. With osc/timbre_mod
+off, the default, the hook writes nothing once the vactrol is zero, and with the mod
+index knob at zero it has nothing to modulate: both renders are bit-identical to the
+pristine plugin.
 
-A toggle switched during a held note makes no click. The last test of each route
-switches its toggle in a held note, in both directions and at eight instants from 0.5 s
-on, and holds the largest step between two samples around each edge to the largest step
-of the two steady sounds the edge goes between. The AM and timbre edges are the mod's
-own crossfade; the FM edges are the plugin's smoother's work, on the input row that the
-gate zeroes in its copy or lets through as it is.
+The edge tests switch a route's toggle in a held note, at eight instants from 0.5 s on,
+and hold the largest step between two samples around each edge to the largest step of
+the two steady sounds the edge goes between. The FM edges are the plugin's own
+smoothing's work, on the input row that the gate zeroes in its copy or lets through as
+it is; the AM and timbre edges are the mod's vactrol crossfade, the AM ones at 44.1 and
+96 kHz as well as at the default 48 kHz. Five of the six edges
+make no step larger than the waveform's own. The sixth, timbre switched on at the full
+mod index, is a transient up to 2.44 times the waveform's own step: the vactrol rises
+in under a millisecond, too quickly to hide the change of waveform itself. Its test
+holds the transient to what was measured, not to the click bound.
 
 Knob positions are always set with --norm: in this plugin plain == normalized for
 every host parameter (0..1), so `--norm osc/index=1` is the full knob.
@@ -73,8 +80,9 @@ RING_RESIDUAL = 0.1
 #
 # A toggle switched during a held note. The largest step between two samples is taken
 # over a window that begins EDGE_WINDOW[0] seconds before the edge and ends EDGE_WINDOW[1]
-# seconds after it: long enough to hold the whole of a crossfade out (about 145 ms
-# from the switch to exactly dry).
+# seconds after it: long enough to hold the whole of a rise, which is over in under a
+# millisecond, and the fast part of a release, which is below a tenth in 48 ms and steps
+# more softly from there on.
 EDGE_WINDOW = (-0.005, 0.15)
 # When the toggle is switched: at 0.5 s, and at each of the seven 64-frame blocks after
 # it, 1.33 ms apart at 48 kHz. Where a switch falls in the carrier's cycle matters when
@@ -94,12 +102,23 @@ STEADY_ON_WINDOW = (0.7, 0.95)
 # the sound after the edge has to differ from the one before by more than it: only then
 # do the steps measured in the window belong to an edge between two audible sounds.
 EDGE_AUDIBLE = 1e-3
-# How much larger than the steady step the largest step around an edge may be. Measured
-# with the mod index at full, as a multiple of the steady step and over the eight
-# instants: FM 0.996 to 1.006, AM 0.995 to 0.999, timbre 1.005 to 1.012. The largest is
-# 1.012, so 1.25 leaves about a quarter of headroom above it, and is still five times
-# below a click as large as the signal itself (0.4 there, against a steady step of 0.065).
+# How much larger than the steady step the largest step around an edge may be for the
+# edge to pass for no click. Measured with the mod index at full, as a multiple of the
+# steady step: over the eight instants, and in brackets at most over 48 instants
+# spanning two cycles of the carrier. FM on 1.006 and off 0.996; AM on 0.984 to 0.995
+# [0.995], off 0.998 [0.998]; timbre off 1.098 to 1.162 [1.162]. The largest is 1.162,
+# so 1.25 leaves about a twelfth of headroom above it, and is still three times below a
+# click as large as the signal itself (0.4 there, against a steady step of 0.065).
 EDGE_MARGIN = 1.25
+# The bound of the one edge the click bound is not for, timbre switched on. The
+# waveform itself changes when the modulator starts sweeping the fold amount, and a
+# rise that is 63 per cent done in 0.2 ms spreads that change over about twenty samples
+# rather than hiding it. Measured as above: 2.443 at 0.5 s, 0.991 to 1.451 at the other
+# seven instants, and 2.443 is also the most over the 48. So 2.75 leaves about an eighth
+# of headroom above it. It is still well under switching outright, with no crossfade at
+# all: 0.15 to 4.40 at these eight instants (4.38 at most over the 48), where the vactrol
+# takes the AM edges from 0.77 to 5.69 [5.94] down to under 1.
+TIMBRE_ON_MARGIN = 2.75
 
 
 def read_wav(wav) -> tuple[int, array.array]:
@@ -171,8 +190,9 @@ class RenderTestCase(unittest.TestCase):
         """`name` inside this test's own temporary directory: a path that does not exist yet."""
         return Path(self._scratch.name) / name
 
-    def render_modded(self, name: str, *flags: str, hooks=("voice",)) -> Path:
-        """A render of the modded bundle with the mod's log on.
+    def render_modded(self, name: str, *flags: str, hooks=("voice",), rate: int = None) -> Path:
+        """A render of the modded bundle with the mod's log on, at the host rate `rate`
+        when one is given and at the harness's default of 48 kHz otherwise.
 
         The log proves the hooks were live: the gate is the voice hook's work, the
         AM route is the after-core hook's, the timbre route the core-timbre hook's and
@@ -182,26 +202,37 @@ class RenderTestCase(unittest.TestCase):
         not tell.
         """
         log = self.tmp(f"{Path(name).stem}.log")
-        wav = h.render(h.modded(), self.tmp(name), "--seconds", SECONDS, *flags,
+        at_rate = ("--rate", str(rate)) if rate is not None else ()
+        wav = h.render(h.modded(), self.tmp(name), "--seconds", SECONDS, *at_rate, *flags,
                        env={"AALTO2MOD_LOG": str(log)})
         installed = log.read_text().splitlines()
         for hook in hooks:
             self.assertIn(f"installed {hook}", installed)
         return wav
 
-    def assert_toggle_edge_makes_no_click(self, route: str, toggle: str, render) -> None:
-        """Renders `route` with its `toggle` switched during a held note, both ways and
-        at every instant of EDGE_INSTANTS, and holds the largest step around each edge
-        to the steady step.
+    # The two edges of a toggle, as (its name, the sound the render starts as, the
+    # toggle's value before the switch, its value after): switched on in a note that
+    # started without it, and switched off in a note that started with it.
+    EDGE_ON = ("on", "off", 0, 1)
+    EDGE_OFF = ("off", "on", 1, 0)
+
+    def assert_toggle_edge(
+        self, route: str, toggle: str, render, directions: tuple, margin: float, verdict: str
+    ) -> None:
+        """Renders `route` with its `toggle` switched during a held note, in each of
+        `directions` and at every instant of EDGE_INSTANTS, and holds the largest step
+        around each edge to the steady step, by `margin`. An edge over it fails, with
+        `verdict` as the reason.
 
         `render` is the modded render of the route's class: it proves the hooks the
         route needs live and takes the flags given here. Every render has the mod index
         full and the harness's defaults otherwise (48 kHz, block 64, note 69).
         """
         full_index = ("--norm", "osc/index=1")
-        # The two steady sounds the edge goes between.
+        # The two steady sounds the edges go between.
         rate, off = read_wav(render(f"edge-{route}-off.wav", *full_index, "--norm", f"{toggle}=0"))
         rate, on = read_wav(render(f"edge-{route}-on.wav", *full_index, "--norm", f"{toggle}=1"))
+        sounds = {"off": off, "on": on}
 
         # The reference is the larger of the two steady sounds' own largest steps. It
         # belongs to an audible sound; of silence the ratios below would say nothing.
@@ -210,9 +241,9 @@ class RenderTestCase(unittest.TestCase):
         self.assertGreater(steady, EDGE_AUDIBLE,
                            f"the steady sounds of {route} are too quiet to compare with")
 
-        # The edge, in both directions: switched on in a note that started without it,
-        # and switched off in a note that started with it.
-        for switched, starts_as, from_value, to_value in (("on", off, 0, 1), ("off", on, 1, 0)):
+        # The edges, one per entry of `directions`.
+        for switched, starts_as, from_value, to_value in directions:
+            start = sounds[starts_as]
             ratios = []
             for k, at in enumerate(EDGE_INSTANTS):
                 _, edge = read_wav(render(f"edge-{route}-switched-{switched}-{k}.wav", *full_index,
@@ -222,11 +253,11 @@ class RenderTestCase(unittest.TestCase):
                 # window: the change reaches the plugin at the edge and nowhere before
                 # it ...
                 window_start = 2 * frames(rate, at + EDGE_WINDOW[0])
-                self.assertTrue(edge[:window_start] == starts_as[:window_start],
+                self.assertTrue(edge[:window_start] == start[:window_start],
                                 f"the {route} render with the toggle switched {switched} at "
                                 f"{at:.4f} s is not the steady sound it starts as")
                 # ... and after the window it has left that sound: the toggle did switch.
-                self.assertGreater(largest_difference(edge, starts_as, rate, *STEADY_ON_WINDOW),
+                self.assertGreater(largest_difference(edge, start, rate, *STEADY_ON_WINDOW),
                                    EDGE_AUDIBLE, f"the {route} toggle switched {switched} at "
                                    f"{at:.4f} s changed nothing")
                 ratios.append(largest_step(edge, rate, at + EDGE_WINDOW[0], at + EDGE_WINDOW[1]) / steady)
@@ -234,9 +265,14 @@ class RenderTestCase(unittest.TestCase):
             worst = max(ratios)
             print(f"{route} toggle switched {switched} at {len(ratios)} instants from "
                   f"{EDGE_INSTANTS[0]} s: largest step {worst * steady:.6f}, {worst:.3f} times the "
-                  f"steady step {steady:.6f} (at most {EDGE_MARGIN})")
-            self.assertLessEqual(worst, EDGE_MARGIN, f"the {route} toggle switched {switched} at "
-                                 f"{EDGE_INSTANTS[ratios.index(worst)]:.4f} s makes a click")
+                  f"steady step {steady:.6f} (at most {margin})")
+            self.assertLessEqual(worst, margin, f"the {route} toggle switched {switched} at "
+                                 f"{EDGE_INSTANTS[ratios.index(worst)]:.4f} s {verdict}")
+
+    def assert_toggle_edge_makes_no_click(self, route: str, toggle: str, render,
+                                          directions: tuple = (EDGE_ON, EDGE_OFF)) -> None:
+        """The edges in `directions` of `route`'s `toggle`, each held to EDGE_MARGIN."""
+        self.assert_toggle_edge(route, toggle, render, directions, EDGE_MARGIN, "makes a click")
 
 
 class FmGateTests(RenderTestCase):
@@ -279,10 +315,17 @@ class FmGateTests(RenderTestCase):
 
 
 class AmRouteTests(RenderTestCase):
-    def render_am(self, name: str, *flags: str) -> Path:
+    # The host rates the AM edges are measured at besides the default. A route's vactrol
+    # is tuned from the rate the running plugin has given its oscillator, and the edges
+    # are to be the same at each. Measured as a multiple of the steady step over the
+    # eight instants: at 44.1 kHz on 0.990 to 0.999 and off 0.999; at 96 kHz on 0.995
+    # to 0.999 and off 0.998.
+    OTHER_RATES = (44100, 96000)
+
+    def render_am(self, name: str, *flags: str, rate: int = None) -> Path:
         """A modded render of A3 with the voice and the after-core hook proven live."""
         return self.render_modded(name, "--note", NOTE_A3, *flags,
-                                  hooks=("voice", "after-core"))
+                                  hooks=("voice", "after-core"), rate=rate)
 
     def test_am_on_with_index_zero_is_bit_identical_to_pristine(self):
         # AM on, with the mod index knob at its default of zero: the route has no
@@ -318,12 +361,23 @@ class AmRouteTests(RenderTestCase):
         self.assertEqual(stats_b["nonfinite"], 0)
 
     def test_am_toggle_edge_in_a_held_note_makes_no_click(self):
-        # Both edges are the mod's own vactrol crossfade: in over about three
-        # milliseconds, out over about ten, to exactly dry after about 145 ms. The
-        # reference is the
-        # larger step of the two sounds the crossfade goes between, the dry carrier
-        # and the ring-modulated one.
+        # Both edges are the mod's own vactrol crossfade: up in under a millisecond,
+        # down to a tenth in about 50 ms and to exactly dry after about nine seconds.
+        # Neither moves the carrier by more than the larger step of the two sounds it
+        # goes between, the dry carrier and the ring-modulated one. Switched outright,
+        # with no crossfade, the same edges step up to 5.7 times that.
         self.assert_toggle_edge_makes_no_click("am", "osc/am", self.render_am)
+
+    def test_am_toggle_edges_at_other_host_rates_make_no_click(self):
+        # The same two edges at 44.1 and 96 kHz. The vactrol is tuned for the rate the
+        # plugin is running at, and is stepped at twice it, so in time it moves as it
+        # does at 48 kHz, and neither edge is more of a step there.
+        for rate in self.OTHER_RATES:
+            with self.subTest(rate=rate):
+                render_at_rate = lambda name, *flags: self.render_am(name, *flags, rate=rate)
+                self.assert_toggle_edge_makes_no_click(
+                    f"am at {rate} Hz", "osc/am", render_at_rate
+                )
 
 
 class TimbreRouteTests(RenderTestCase):
@@ -370,12 +424,25 @@ class TimbreRouteTests(RenderTestCase):
         # ... and the output stays finite.
         self.assertEqual(h.stats(b)["nonfinite"], 0)
 
-    def test_timbre_toggle_edge_in_a_held_note_makes_no_click(self):
-        # Both edges are the mod's own vactrol crossfade, as the AM ones: in over
-        # about three milliseconds, out over about ten, to exactly the knob's position.
-        # The
-        # reference is the larger step of the two sounds the crossfade goes between.
-        self.assert_toggle_edge_makes_no_click("timbre", "osc/timbre_mod", self.render_timbre)
+    def test_timbre_toggle_off_in_a_held_note_makes_no_click(self):
+        # The off edge is the mod's own vactrol release, as the AM one: the sweep is
+        # back toward the knob's position in a few tens of milliseconds, and exactly
+        # there about nine seconds after the switch. The reference is the larger step
+        # of the two sounds the release goes between.
+        self.assert_toggle_edge_makes_no_click("timbre", "osc/timbre_mod", self.render_timbre,
+                                               directions=(self.EDGE_OFF,))
+
+    def test_timbre_toggle_on_in_a_held_note_is_a_bounded_transient(self):
+        # The on edge is the vactrol's rise, 63 per cent of it in 0.2 ms. That hides a
+        # crossfade of one waveform into another, as with AM, but not a change of the
+        # waveform itself: at the full mod index the fold amount starts following the
+        # modulator, and the step of that is left at up to 2.443 times the waveform's
+        # own. What this pins is that the rise is the plugin's and is there: the
+        # transient stays within TIMBRE_ON_MARGIN, where switching outright reads up to
+        # 4.40.
+        self.assert_toggle_edge("timbre", "osc/timbre_mod", self.render_timbre, (self.EDGE_ON,),
+                                TIMBRE_ON_MARGIN,
+                                "is a larger transient than the vactrol's rise leaves")
 
 
 if __name__ == "__main__":

@@ -108,6 +108,11 @@ struct Api {
     bool (*valueEq)(const Value*, const Value*);
     void (*addUniqueToggle)(void* collection, Path, std::initializer_list<NamedValue>);
     void (*addControlLabel)(void* view, const char* text, float size, Vec2, const char* color);
+    // The vactrol the plugin smooths its oscillator's mod signals with, run by the
+    // plugin's own code on an aalto2mod::Vactrol (dsp.hpp): calcCoeffs tunes one for a
+    // sample rate, process steps it once per core sample on the audio thread.
+    void (*vactrolCalcCoeffs)(void* self);
+    float (*vactrolProcess)(void* self, float x);
 };
 
 // The same 64-bit FNV-1a of each '/'-separated segment as ml::runtimePath, without
@@ -173,6 +178,10 @@ inline const Api& pluginApi()
             reinterpret_cast<decltype(table.addUniqueToggle)>(base + b203::kFnAddUniqueToggle);
         table.addControlLabel =
             reinterpret_cast<decltype(table.addControlLabel)>(base + b203::kFnAddControlLabel);
+        table.vactrolCalcCoeffs =
+            reinterpret_cast<decltype(table.vactrolCalcCoeffs)>(base + b203::kFnVactrolCalcCoeffs);
+        table.vactrolProcess =
+            reinterpret_cast<decltype(table.vactrolProcess)>(base + b203::kFnVactrolProcess);
         return table;
     }();
     return api;

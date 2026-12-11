@@ -16,6 +16,11 @@
 // per call, in stateFor: mach_absolute_time(), a counter register read in user
 // space on this machine.
 //
+// The vactrols of a new entry are the one thing computed on a first call: their
+// rates, by the plugin's own calcCoeffs from the rate the plugin tuned the
+// oscillator's vactrols for (tuneVactrols in osc_state.cpp). Three sinf calls each,
+// once per rate; the calls after find the entry tuned and do nothing.
+//
 // Four voices pass here per 64-frame host block, from any number of plugin
 // instances on parallel threads, so every value lives in the oscillator's own
 // entry: there is nothing process-wide to race on.
@@ -37,6 +42,9 @@ const float* onVoiceOscillator(const void* osc, const void* synth, const float* 
 {
     OscState& st = stateFor(osc);
     refreshOscState(st, synth);
+    // Before the oscillator is called, so that the AM route's vactrol in its after-core
+    // hook and the timbre route's in its core-timbre hook move by their rates.
+    tuneVactrols(st, osc);
     const float* const block = gatedInput(st, rows);
     // After the gate, so the dump shows the rows as the oscillator receives them. The
     // index written to index_param.txt stays the store's: the knob, not the gated row.

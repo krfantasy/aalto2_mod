@@ -4,10 +4,13 @@
 //
 // onVoiceOscillator runs on the audio thread, once per oscillator invocation and
 // 64-sample block, just before the plugin calls the oscillator (the voice hook,
-// 0x27c14). The hooks built on this file never allocate, lock, log or throw, and
-// they initialise nothing on their first call: the state table is zero-initialised
+// 0x27c14). The hooks built on this file never allocate, lock, log or throw, and they
+// initialise nothing on their first call: the state table is zero-initialised
 // static storage, the four parameter paths are built at compile time, and the
 // plugin-call table and the table's stale window are set by the load constructor.
+// The one thing a first call computes is the rates of a new entry's two vactrols,
+// with the plugin's own calcCoeffs (tuneVactrols below), as the plugin computes them
+// for its own when it is told its sample rate.
 // No thread-local storage either: for a dylib on Darwin it bootstraps lazily on
 // first use in each thread.
 //
@@ -37,14 +40,21 @@ inline constexpr size_t kOscInputFloats = kOscInputRows * kOscInputRowFloats;
 
 // One table entry, and the per-oscillator state the routes are built on. Plain and
 // trivially constructible: the table is zero-initialised static storage, and an entry
-// is never constructed or destroyed, only claimed. That is why Smoother has no default
-// member initializer: a zeroed entry is a ready one, its smoother at 0.
+// is never constructed or destroyed, only claimed. That is why Vactrol has no default
+// member initializer: a zeroed entry is safe as it stands, its vactrols moving by
+// nothing. A claim then makes its vactrols what the plugin's constructor leaves, so
+// that calcCoeffs has a rateScale to read, and they move by nothing until tuneVactrols
+// gives them their rates.
 struct OscState {
     const void* osc;                // the owner; nullptr until the slot is first claimed
     uint64_t stamp;                 // the clock at the owner's last refresh
     float fm, am, timbreMod, index; // the owner's knob values, refreshed every block
-    Smoother amSmoother;            // the AM crossfade factor, carried from core call to core call
-    Smoother tmSmoother;            // the timbre route's crossfade factor, likewise
+    // The AM route's vactrol and the timbre route's: the crossfade factor each stands
+    // at, carried from core call to core call, and the rates it moves by. Both are
+    // tuned for vactrolOneOverRate, which is 0 until the voice hook has tuned them.
+    Vactrol amVactrol;
+    Vactrol tmVactrol;
+    float vactrolOneOverRate;
     // The timbre route's meter: the least and the greatest value the route left in the
     // timbre over one oscillator invocation, both of its core calls counted, from the
     // first core call in which the route ran until the timbre-meter hook took the pair.
@@ -58,6 +68,19 @@ struct OscState {
 };
 static_assert(std::is_trivially_constructible_v<OscState>);
 static_assert(std::is_trivially_copyable_v<OscState>);
+
+// The vactrol is the plugin's object: 32 bytes, its members where its code reads and
+// writes them (AaltoOscillator::setSampleRate stores oneOverRate at +0xe4 of the
+// oscillator, the first vactrol's +0x04).
+static_assert(sizeof(Vactrol) == b203::kVactrolSize);
+static_assert(offsetof(Vactrol, rateScale) == 0x00);
+static_assert(offsetof(Vactrol, oneOverRate) == 0x04);
+static_assert(offsetof(Vactrol, coefUp) == 0x08);
+static_assert(offsetof(Vactrol, coefDown) == 0x0c);
+static_assert(offsetof(Vactrol, coefScale) == 0x10);
+static_assert(offsetof(Vactrol, level) == 0x14);
+static_assert(offsetof(Vactrol, two) == 0x18);
+static_assert(offsetof(Vactrol, y) == 0x1c);
 
 // How many oscillators keep their own entry. An instance has four, one per voice, so
 // 64 instances can be processed at the same time without sharing. Beyond that, the
@@ -155,6 +178,40 @@ inline void refreshOscState(OscState& st, const void* synth)
     refreshOscState(ml::pluginApi(), st, synth);
 }
 
+// ---- The routes' vactrols --------------------------------------------------------------------
+
+// The oneOverRate of the oscillator's own first vactrol: 1 over the sample rate the
+// plugin tuned it for, which is the host's (b203::kOscVactrolOneOverRate). Read from
+// the plugin's object, so the mod never has to be told the rate itself.
+// No allocation, no lock.
+float oscillatorOneOverRate(const void* osc);
+
+// Gives the entry's two vactrols their rates, for a plugin stepped at the host rate
+// whose oneOverRate is `oneOverHostRate`: the plugin's calcCoeffs on each, after the
+// store AaltoOscillator::setSampleRate makes before it calls calcCoeffs on its own. A
+// route steps its vactrol kCoreCallsPerVoiceBlock times per host sample, where the
+// plugin steps its own once — the oscillator is called once per voice block with 64
+// host samples to a row, and runs each of its two over that row — so the rates are the
+// plugin's for a rate that many times faster, and the route moves as far in a voice
+// block as the plugin's vactrol does: to within three parts in a thousand while it
+// rises and four in ten thousand while it falls (dsp_facts.hpp has the measurement,
+// dsp_tests.cpp the test).
+//
+// Nothing is done while the entry is tuned for the rate it is given, so the cost is
+// three sinf calls per vactrol, once per rate: when the voice hook first sees an
+// oscillator, or claims its entry anew, or the plugin is told another rate. What the
+// vactrols stand at is kept. A rate that is not a finite positive number tunes
+// nothing, and an entry that was never tuned moves by nothing: its routes stay dry.
+// No allocation, no lock, no log, no throw.
+void tuneVactrols(OscState& st, float oneOverHostRate, const ml::Api& api);
+
+// The same from the oscillator itself, through the plugin's own call table: the form
+// the voice hook uses, every block, before either route runs.
+inline void tuneVactrols(OscState& st, const void* osc)
+{
+    tuneVactrols(st, oscillatorOneOverRate(osc), ml::pluginApi());
+}
+
 // ---- The FM gate -----------------------------------------------------------------------------
 
 // True when the owner of `st` has its FM toggle off, so the mod index must not reach
@@ -180,8 +237,11 @@ bool fmGateCloses(const OscState& st);
 //
 // What a zero index row does to the sound is the plugin's own. Measured at the full
 // index knob: when the gate closes mid-note the modulation fades out over about 20 ms,
-// and when it opens the modulation is back within about 2 ms. Moving the index knob
-// itself takes about 25 ms to get 95 % of the way, on either edge. The gate does not
+// and when it opens the modulation is back within about 2 ms. That is the oscillator's
+// doing: before the core it smooths the index row with the first of the two ml::Vactrols
+// it keeps, the class the AM and timbre routes reuse (dsp_facts.hpp), and the row the
+// gate hands over is what that vactrol is fed. Moving the index knob itself takes
+// about 25 ms to get 95 % of the way, on either edge. The gate does not
 // go through that ramp: the knob's value in the store is already at its target when the
 // toggle moves. Either way the waveform never steps: no jump between two samples larger
 // than the ones the FM sound makes anyway (tools/test_dsp.py, the FM toggle edges). A
@@ -196,17 +256,19 @@ bool fmGateCloses(const OscState& st);
 // No allocation, no lock, no log, no throw.
 const float* gatedInput(OscState& st, const float* rows);
 
-// The voice hook body: stateFor, refreshOscState, gatedInput, then the probe dump of
-// the eight rows of the block handed over, which is why the dump comes last: it shows
-// the rows as the oscillator will receive them. It is the only hook that claims an
-// entry and the only one that reads the clock. Returns the block the oscillator is to
-// be called with. Called from aalto2mod_stub_voice, on the audio thread.
+// The voice hook body: stateFor, refreshOscState, tuneVactrols, gatedInput, then the
+// probe dump of the eight rows of the block handed over, which is why the dump comes
+// last: it shows the rows as the oscillator will receive them. It is the only hook
+// that claims an entry and the only one that reads the clock. Returns the block the
+// oscillator is to be called with. Called from aalto2mod_stub_voice, on the audio
+// thread.
 const float* onVoiceOscillator(const void* osc, const void* synth, const float* rows);
 
 // The after-core hook body: the probe dump, then the AM route. `carrier` is the
 // buffer the oscillator core just wrote its 64 carrier samples to, `in7` the seventh
 // input row (its siblings lie at fixed offsets from sp, which is `frameSp`), `mod`
-// the modulator buffer the core kept, and `osc` the oscillator the core ran for.
+// the modulator buffer the core kept, `osc` the oscillator the core ran for, and
+// `api` the table the route's vactrol steps through.
 // The hook finds its entry with lookupState, never claims, and writes nothing while
 // the oscillator has none. With the owner's AM toggle on, the route crossfades the
 // carrier in place toward the carrier times the modulator, as deep as
@@ -214,21 +276,23 @@ const float* onVoiceOscillator(const void* osc, const void* synth, const float* 
 // at zero, nothing is written. Called from aalto2mod_stub_after_core, on the audio
 // thread.
 void afterCore(
-    float* carrier, const float* in7, const float* mod, const void* frameSp, const void* osc
+    float* carrier, const float* in7, const float* mod, const void* frameSp, const void* osc,
+    const ml::Api& api
 );
 
 // The core-timbre hook body. Called inside AaltoOscillator::processCore, after the
 // loop that made this half-block's modulator and before the code that consumes the
 // timbre: `timbreArg` is the buffer of 64 timbre samples the core is about to read
 // (its second argument, the timbre knob's position, 0…1), `mod` the 64 modulator
-// samples the loop has just written, and `osc` the oscillator the core runs for. The
-// hook finds its entry with lookupState, never claims, and writes nothing while the
-// oscillator has none. With the owner's timbre toggle on, the route adds the modulator
-// to the fold amount in place, around the knob's position and as deep as
+// samples the loop has just written, `osc` the oscillator the core runs for, and `api`
+// the table the route's vactrol steps through.
+// The hook finds its entry with lookupState, never claims, and writes nothing while
+// the oscillator has none. With the owner's timbre toggle on, the route adds the
+// modulator to the fold amount in place, around the knob's position and as deep as
 // depthFromIndex(index) says; with the toggle off, the default, and the sweep back at
 // zero, nothing is written. Called from aalto2mod_stub_core_timbre, on the audio
 // thread.
-void timbreMod(float* timbreArg, const float* mod, const void* osc);
+void timbreMod(float* timbreArg, const float* mod, const void* osc, const ml::Api& api);
 
 // The timbre-meter hook body. Called from aalto2mod_stub_timbre_meter at the end of
 // the oscillator stage of AaltoSynth::processVoice, after the plugin's own modulation

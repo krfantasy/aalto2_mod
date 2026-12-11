@@ -7,9 +7,11 @@ namespace aalto2mod {
 
 namespace {
 
-// Below this a smoother that decays toward zero is zero: -120 dBFS. At the release
-// rate the cut lands about 144 ms after the switch-off, nearly fourteen time
-// constants in.
+// Below this a vactrol that decays toward zero is zero: -120 dBFS. Where the cut lands
+// is the plugin's curve's to say. A release leaves the fast part of its way in about
+// ten milliseconds and is then slowed toward a hundredth of its rate, so the cut comes
+// about nine seconds after the switch-off: the curve is below -40 dB half a second in
+// and below -60 dB after not quite two.
 constexpr float kSnapToZero = 1e-6f;
 
 } // namespace
@@ -17,33 +19,31 @@ constexpr float kSnapToZero = 1e-6f;
 float depthFromIndex(float indexReal)
 {
     // A NaN fails every comparison, so the clamp would hand it through as a depth; a
-    // route handed one would ramp its smoother to NaN and never fade out again. Below
-    // the knob is what such a reading is.
+    // route handed one would carry its vactrol to NaN, and a NaN is never exactly 0, so
+    // the route would never come to rest. Below the knob is what such a reading is.
     if (!(indexReal > 0.f)) {
         return 0.f;
     }
     return std::clamp(indexReal / kIndexFullScale, 0.f, 1.f);
 }
 
-float Smoother::next(float target)
+float stepVactrol(Vactrol& v, float target, VactrolProcessFn process)
 {
-    // A vactrol slews up much faster than down, so one rate per direction: rising
-    // toward the depth takes the attack, falling back to dry the release. The
-    // direction never flips mid-ramp — the one-pole approaches its target from one
-    // side — so one comparison at the top is the whole steering.
-    const float k = target > y ? kAttackPerSample : kReleasePerSample;
-    y += k * (target - y);
+    const float y = process(&v, target);
     if (target == 0.f && std::fabs(y) < kSnapToZero) {
-        y = 0.f;
+        v.y = 0.f;
     }
-    return y;
+    return v.y;
 }
 
-void applyAm(float* carrier, const float* mod, float depth, float enabled, Smoother& s)
+void applyAm(
+    float* carrier, const float* mod, float depth, float enabled, Vactrol& v,
+    VactrolProcessFn process
+)
 {
     const float target = depth * enabled;
     for (int i = 0; i < kCoreBlockSamples; ++i) {
-        const float r = s.next(target);
+        const float r = stepVactrol(v, target, process);
         if (r == 0.f) {
             continue; // exactly dry: the sample stays as the core wrote it
         }
@@ -51,22 +51,25 @@ void applyAm(float* carrier, const float* mod, float depth, float enabled, Smoot
     }
 }
 
-void applyTimbreMod(float* timbreArg, const float* mod, float depth, float enabled, Smoother& s)
+void applyTimbreMod(
+    float* timbreArg, const float* mod, float depth, float enabled, Vactrol& v,
+    VactrolProcessFn process
+)
 {
     const float target = depth * enabled;
     for (int i = 0; i < kCoreBlockSamples; ++i) {
-        const float r = s.next(target);
+        const float r = stepVactrol(v, target, process);
         if (r == 0.f) {
             continue; // nothing to add: the sample stays as the resampler drew it
         }
-        float v = timbreArg[i] + r * mod[i];
-        if (!(v > 0.f)) {
-            v = 0.f; // below the range, or not a number at all
+        float value = timbreArg[i] + r * mod[i];
+        if (!(value > 0.f)) {
+            value = 0.f; // below the range, or not a number at all
         }
-        else if (v > 1.f) {
-            v = 1.f;
+        else if (value > 1.f) {
+            value = 1.f;
         }
-        timbreArg[i] = v;
+        timbreArg[i] = value;
     }
 }
 

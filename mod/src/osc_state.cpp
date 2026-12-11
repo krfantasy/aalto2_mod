@@ -5,6 +5,7 @@
 #include "log.hpp"
 
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -16,7 +17,7 @@ namespace aalto2mod {
 // The production table, and the window after which an entry of it is stale, in ticks
 // of mach_absolute_time(). Both are zero-initialised static storage: every slot starts
 // unclaimed, the window starts at 0, which means nothing is stale, and nothing here is
-// constructed or initialised at run time. The table is 528 KB, 2 KB of it the gated
+// constructed or initialised at run time. The table is 540 KB, 2 KB of it the gated
 // block of each entry.
 OscTable g_oscTable;
 std::atomic<uint64_t> g_staleTicks{0};
@@ -52,16 +53,28 @@ bool claim(OscState& slot, const void* expected, const void* osc)
     );
 }
 
-// A new owner starts from zero: no depth behind it, its routes faded out, and no
-// timbre meter waiting: the pair in the slot belongs to the oscillator that had it.
+// What the plugin's ml::Vactrol constructor leaves (0x166d0c): rateScale 1, zero in the
+// six members it writes — coefUp, coefDown, coefScale, level, two and y — and, so that
+// nothing of an earlier owner stays, in the one it does not: oneOverRate.
+Vactrol constructedVactrol()
+{
+    Vactrol v{};
+    v.rateScale = 1.f;
+    return v;
+}
+
+// A new owner starts from zero: no depth behind it, its routes faded out, its vactrols
+// as the plugin constructs them and not yet tuned, and no timbre meter waiting: the
+// pair in the slot belongs to the oscillator that had it.
 void resetValues(OscState& slot)
 {
     slot.fm = 0.f;
     slot.am = 0.f;
     slot.timbreMod = 0.f;
     slot.index = 0.f;
-    slot.amSmoother.y = 0.f;
-    slot.tmSmoother.y = 0.f;
+    slot.amVactrol = constructedVactrol();
+    slot.tmVactrol = constructedVactrol();
+    slot.vactrolOneOverRate = 0.f;
     slot.tmMeterMin = 0.f;
     slot.tmMeterMax = 0.f;
     slot.tmMeterValid = false;
@@ -215,6 +228,36 @@ void refreshOscState(const ml::Api& api, OscState& st, const void* synth)
 bool fmGateCloses(const OscState& st)
 {
     return st.fm < 0.5f;
+}
+
+float oscillatorOneOverRate(const void* osc)
+{
+    static_assert(b203::kOscVactrolOneOverRate % alignof(float) == 0);
+    return *reinterpret_cast<const float*>(
+        static_cast<const unsigned char*>(osc) + b203::kOscVactrolOneOverRate
+    );
+}
+
+void tuneVactrols(OscState& st, float oneOverHostRate, const ml::Api& api)
+{
+    if (!(oneOverHostRate > 0.f) || !std::isfinite(oneOverHostRate)) {
+        return;
+    }
+    // A route steps its vactrol kCoreCallsPerVoiceBlock times per host sample, where the
+    // plugin steps its own once: over the 64 host samples of the block the oscillator is
+    // called with, once per voice block. The division is by a power of two, so it is
+    // exact.
+    const float oneOverRate = oneOverHostRate / static_cast<float>(kCoreCallsPerVoiceBlock);
+    if (oneOverRate == st.vactrolOneOverRate) {
+        return;
+    }
+    // What AaltoOscillator::setSampleRate does for each of its own: the store, then
+    // calcCoeffs. Neither looks at y, so a vactrol keeps the value it stands at.
+    st.amVactrol.oneOverRate = oneOverRate;
+    api.vactrolCalcCoeffs(&st.amVactrol);
+    st.tmVactrol.oneOverRate = oneOverRate;
+    api.vactrolCalcCoeffs(&st.tmVactrol);
+    st.vactrolOneOverRate = oneOverRate;
 }
 
 const float* gatedInput(OscState& st, const float* rows)

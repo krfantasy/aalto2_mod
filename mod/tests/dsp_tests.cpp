@@ -4,6 +4,7 @@
 #include "dsp.hpp"
 
 #include "dsp_facts.hpp"
+#include "fake_api.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -14,24 +15,37 @@
 
 // The pure sample-processing functions of the AM and the timbre route, in the units
 // the hooks pass them: one block is the kCoreBlockSamples of one processCore call, the
-// crossfade factor runs from 0 (no modulation) to depth * enabled, and the smoother is
+// crossfade factor runs from 0 (no modulation) to depth * enabled, and the vactrol is
 // the only thing a block inherits from the one before.
+//
+// The vactrol's math is the fake table's reference implementation of the plugin's
+// ml::Vactrol (fake_api.hpp). The routes run the plugin's own functions in production.
+// The reference is held to the plugin's functions three ways below, each with numbers
+// printed from inside the running plugin in the offline harness: what its calcCoeffs
+// makes of a rate, what its process returns for a step and for a long fall, and how far
+// its own vactrol on the oscillator's index row has moved after each core call, watched
+// through the mod's FM gate. On top of that the float code is held to a
+// double-precision reference of the same formulas.
 
 namespace {
 
 constexpr size_t kBlock = static_cast<size_t>(aalto2mod::kCoreBlockSamples);
-constexpr float kAttack = aalto2mod::kAttackPerSample;
-constexpr float kRelease = aalto2mod::kReleasePerSample;
 static_assert(kBlock == 64);
 
-// The threshold the smoother snaps at, as the tests see it.
+// A 48 kHz host, the rate the offline harness runs at by default, and the core rate a
+// route's vactrol is stepped at at that rate.
+constexpr float kHostRate = 48000.f;
+constexpr float kCoreRate = kHostRate * static_cast<float>(aalto2mod::kCoreCallsPerVoiceBlock);
+
+// The threshold the vactrol snaps at, as the tests see it.
 constexpr float kSnap = 1e-6f;
 
-// The largest change one sample can make in the tests below: |carrier * mod - carrier|
-// times one smoother step, and the attack is the faster of the two rates. carrier is 1
-// and mod -1 or +1 where this is used, so it is 2 * kAttackPerSample; the margin is
-// float rounding of the samples themselves.
-constexpr float kMaxStep = 2.f * kAttack + 1e-6f;
+// The fake table, built once.
+const aalto2mod::ml::Api& table()
+{
+    static const aalto2mod::ml::Api api = aalto2mod::ml::fakeApi();
+    return api;
+}
 
 // The first float where the two ranges of `count` floats differ, bit for bit, or
 // `count` when they are identical. Float comparison is not enough here: -0.0 == 0.0,
@@ -51,6 +65,54 @@ float fromBits(uint32_t bits)
     float value;
     std::memcpy(&value, &bits, sizeof value);
     return value;
+}
+
+// A vactrol as an entry's is after the voice hook: as the plugin constructs it, tuned
+// for the core rate of a `hostRate` host, which is how tuneVactrols tunes one
+// (osc_state.hpp).
+aalto2mod::Vactrol tuned(float hostRate)
+{
+    aalto2mod::Vactrol v{};
+    v.rateScale = 1.f;
+    v.oneOverRate = 1.f / (hostRate * static_cast<float>(aalto2mod::kCoreCallsPerVoiceBlock));
+    table().vactrolCalcCoeffs(&v);
+    return v;
+}
+
+// A vactrol as the plugin constructs it, tuned as AaltoOscillator::setSampleRate tunes
+// its own: the store of `oneOverRate`, then calcCoeffs.
+aalto2mod::Vactrol tunedFor(float oneOverRate)
+{
+    aalto2mod::Vactrol v{};
+    v.rateScale = 1.f;
+    v.oneOverRate = oneOverRate;
+    table().vactrolCalcCoeffs(&v);
+    return v;
+}
+
+// One step of the plugin's process in double, by the rates of the float `v`: the
+// reference the float code is held to. Rising takes coefUp; falling takes coefDown
+// blended toward coefScale as y falls below level.
+double referenceStep(double y, double target, const aalto2mod::Vactrol& v)
+{
+    const double distance = target - y;
+    const double dir = distance < 0.0 ? -1.0 : 1.0;
+    const double dark =
+        std::clamp((static_cast<double>(v.level) - y) * static_cast<double>(v.two), 0.0, 1.0);
+    const double fall =
+        static_cast<double>(v.coefDown) * (1.0 - dark) + static_cast<double>(v.coefScale) * dark;
+    const double k = 0.5 * ((1.0 - dir) * fall + static_cast<double>(v.coefUp) * (dir + 1.0));
+    return k * distance + y;
+}
+
+// The value after `samples` steps from `start` toward `target`.
+double referenceR(double start, double target, size_t samples, const aalto2mod::Vactrol& v)
+{
+    double y = start;
+    for (size_t i = 0; i < samples; ++i) {
+        y = referenceStep(y, target, v);
+    }
+    return y;
 }
 
 // A buffer no oscillator will ever write, but where a rewritten sample shows: every
@@ -119,25 +181,23 @@ void fillAwkward(float (&carrier)[kBlock], float (&mod)[kBlock])
     }
 }
 
-// The crossfade factor after `samples` steps from `start` toward `target`, by the
-// smoother's formula and in double: the reference the float code is held to. Rising
-// toward the target takes the attack rate, falling the release rate, and the direction
-// never flips mid-ramp, so the rate chosen here from the start is the one that holds.
-double referenceR(double start, double target, size_t samples)
-{
-    const double k = target > start ? static_cast<double>(kAttack)
-                                    : static_cast<double>(kRelease);
-    double r = start;
-    for (size_t i = 0; i < samples; ++i) {
-        r += k * (target - r);
-    }
-    return r;
-}
-
 // A block every sample of which is `value`.
 void fillBlock(float (&block)[kBlock], float value)
 {
     std::fill(block, block + kBlock, value);
+}
+
+// What the route makes of a timbre argument and a modulator sample at crossfade
+// factor r, in double: the whole knob's range either way around the knob, and a clamp
+// that sends everything below the range, and every NaN, to 0. The reference the float
+// code is held to.
+double referenceTimbre(double t, double mod, double r)
+{
+    const double v = t + r * mod;
+    if (!(v > 0.0)) {
+        return 0.0;
+    }
+    return v > 1.0 ? 1.0 : v;
 }
 
 } // namespace
@@ -165,7 +225,7 @@ TEST(depthFromIndex_is_linear_and_clamped)
     CHECK_EQ(depthFromIndex(std::numeric_limits<float>::infinity()), 1.f);
     CHECK_EQ(depthFromIndex(-std::numeric_limits<float>::infinity()), 0.f);
     // A NaN reading is below the knob, not a depth of its own. Passed on, it would make
-    // a route's smoother NaN, and a NaN is never exactly 0, so the route would never
+    // a route's vactrol NaN, and a NaN is never exactly 0, so the route would never
     // come to rest.
     CHECK_EQ(depthFromIndex(std::numeric_limits<float>::quiet_NaN()), 0.f);
 
@@ -182,6 +242,359 @@ TEST(depthFromIndex_is_linear_and_clamped)
     CHECK_EQ(previous, 1.f);
 }
 
+// ---- The vactrol ------------------------------------------------------------------------------
+
+TEST(the_reference_vactrol_is_tuned_as_the_plugin_tunes_one)
+{
+    // The numbers are what the plugin's own calcCoeffs made in the offline harness,
+    // for the oneOverRate the mod gives a route's vactrol at each host rate: printed
+    // from inside the running plugin, to nine digits. The reference is held to them,
+    // so that what the routes are tested against is the plugin's tuning.
+    struct Rate {
+        float host;
+        float up;
+        float down;
+        float scale;
+    };
+    const Rate kRates[] = {
+        {44100.f, 0.0569594987f, 0.00108553015f, 1.0855304e-05f},
+        {48000.f, 0.0523359589f, 0.000997330993f, 9.97331063e-06f},
+        {96000.f, 0.02617695f, 0.000498665555f, 4.98665531e-06f},
+    };
+    for (const Rate& rate : kRates) {
+        const aalto2mod::Vactrol v = tuned(rate.host);
+        // As the plugin constructs it, and tuned for the core rate.
+        CHECK_EQ(v.rateScale, 1.f);
+        CHECK_EQ(v.y, 0.f);
+        CHECK_EQ(
+            v.oneOverRate,
+            1.f / (rate.host * static_cast<float>(aalto2mod::kCoreCallsPerVoiceBlock))
+        );
+        CHECK_NEAR(v.coefUp, rate.up, 1e-9f);
+        CHECK_NEAR(v.coefDown, rate.down, 1e-12f);
+        CHECK_NEAR(v.coefScale, rate.scale, 1e-13f);
+        // What calcCoeffs stores beside them.
+        CHECK_EQ(v.level, 0.5f);
+        CHECK_EQ(v.two, 2.f);
+    }
+
+    // The plugin's own, for comparison: its oscillator's first vactrol as it stood in
+    // the running plugin at three host rates, read from the oscillator itself at +0xe4
+    // to +0xf0, to nine digits. The plugin steps its vactrol once per host sample and
+    // tunes it for the host rate; a route steps its twice and tunes it for the core
+    // rate. So a route's vactrol at 44.1, 48 or 96 kHz holds what the plugin's own
+    // holds at twice that, as the last row here and the 48 kHz row above show.
+    struct Plugin {
+        float host;
+        float oneOverRate;
+        float up;
+        float down;
+        float scale;
+    };
+    const Plugin kPlugin[] = {
+        {44100.f, 2.26757365e-05f, 0.113734052f, 0.00217105914f, 2.17106081e-05f},
+        {48000.f, 2.08333331e-05f, 0.104528464f, 0.00199466082f, 1.99466213e-05f},
+        {96000.f, 1.04166666e-05f, 0.0523359589f, 0.000997330993f, 9.97331063e-06f},
+    };
+    for (const Plugin& own : kPlugin) {
+        const aalto2mod::Vactrol v = tunedFor(own.oneOverRate);
+        CHECK_NEAR(v.coefUp, own.up, 1e-9f);
+        CHECK_NEAR(v.coefDown, own.down, 1e-12f);
+        CHECK_NEAR(v.coefScale, own.scale, 1e-13f);
+        // And the same by the rate, which is 1 over the host's: the store and nothing
+        // else.
+        const aalto2mod::Vactrol byRate = tunedFor(1.f / own.host);
+        CHECK_EQ(byRate.coefUp, v.coefUp);
+        CHECK_EQ(byRate.coefDown, v.coefDown);
+        CHECK_EQ(byRate.coefScale, v.coefScale);
+    }
+    // A route's vactrol at 48 kHz is the plugin's own at 96 kHz, number for number.
+    const aalto2mod::Vactrol route = tuned(48000.f);
+    CHECK_NEAR(route.coefUp, kPlugin[2].up, 1e-9f);
+    CHECK_NEAR(route.coefDown, kPlugin[2].down, 1e-12f);
+    CHECK_NEAR(route.coefScale, kPlugin[2].scale, 1e-13f);
+}
+
+TEST(the_fake_steps_as_the_plugins_process_did)
+{
+    // The plugin's own process, called from inside the running plugin in the offline
+    // harness, on a vactrol tuned as the plugin tunes its own for a 48 kHz host, and
+    // what it returned: to nine digits. The reference is held to the same numbers, bit
+    // for bit: it is not merely like the plugin's step, it is the plugin's step.
+    const aalto2mod::Vactrol v = tunedFor(1.f / kHostRate);
+
+    // One step: from y toward x. Falling from above level, at it, and below it, where
+    // the release slows as the cell darkens; rising from zero and from half.
+    struct Probe {
+        float y;
+        float x;
+        float got;
+    };
+    const Probe kProbes[] = {
+        {1.f, 0.f, 0.998005331f},    {0.5f, 0.f, 0.499002665f},    {0.25f, 0.f, 0.24974817f},
+        {0.05f, 0.f, 0.0499891303f}, {0.01f, 0.f, 0.00999940559f}, {0.f, 1.f, 0.104528464f},
+        {0.5f, 0.75f, 0.526132107f}, {0.75f, 0.25f, 0.749002695f},
+    };
+    for (const Probe& probe : kProbes) {
+        aalto2mod::Vactrol p = v;
+        p.y = probe.y;
+        CHECK_EQ(table().vactrolProcess(&p, probe.x), probe.got);
+    }
+
+    // The whole curve: a fall from 1 toward 0 and a rise from 0 toward 1, a step at a
+    // time, read where the plugin's own were read.
+    struct Point {
+        size_t steps;
+        float got;
+    };
+    const Point kFall[] = {
+        {1, 0.998005331f},         {2, 0.996014655f},       {10, 0.980231524f},
+        {64, 0.880042076f},        {128, 0.774473727f},     {348, 0.499156803f},
+        {2312, 0.0999937728f},     {20336, 0.00999978278f}, {90086, 0.0010000011f},
+        {427348, 9.99990789e-07f},
+    };
+    const Point kRise[] = {
+        {1, 0.104528464f},  {2, 0.198130727f},  {10, 0.66847378f},   {21, 0.901579082f},
+        {42, 0.990313292f}, {64, 0.999146283f}, {128, 0.999999285f},
+    };
+    // The fall does not snap here, as a route's does below 1e-6 (stepVactrol): it is
+    // the plugin's function on its own, read to its last point.
+    aalto2mod::Vactrol falling = v;
+    falling.y = 1.f;
+    size_t taken = 0;
+    for (const Point& point : kFall) {
+        while (taken < point.steps) {
+            table().vactrolProcess(&falling, 0.f);
+            ++taken;
+        }
+        CHECK_EQ(falling.y, point.got);
+    }
+    aalto2mod::Vactrol rising = v;
+    taken = 0;
+    for (const Point& point : kRise) {
+        while (taken < point.steps) {
+            table().vactrolProcess(&rising, 1.f);
+            ++taken;
+        }
+        CHECK_EQ(rising.y, point.got);
+    }
+}
+
+TEST(a_route_vactrol_moves_as_the_plugins_own_does)
+{
+    // The plugin's own vactrol on the index row, watched in the offline harness at a
+    // 48 kHz host through the mod's FM gate: the gate hands the oscillator its index row
+    // zeroed or whole, and inside the oscillator the vactrol smooths that before the
+    // core. Read at the end of each of the first core calls after the switch, as the
+    // last sample of the core's in7 over its settled value, to six digits. A core call
+    // is 32 host samples, and the plugin's vactrol takes a step for each.
+    //
+    // in7 at the full index knob, in7 after the gate closed, call by call, and after it
+    // opened. The first call of each pair belongs to one voice, the second to the next
+    // block of that voice: four voices a block.
+    constexpr float kSettled = 50.416648f;
+    const float kClosing[] = {47.296137f, 44.368770f, 41.622590f,
+                              39.046396f, 36.629636f, 34.362461f};
+    const float kOpening[] = {48.943564f, 50.373625f, 50.415412f, 50.416626f};
+    constexpr size_t kClosingCalls = sizeof kClosing / sizeof kClosing[0];
+    constexpr size_t kOpeningCalls = sizeof kOpening / sizeof kOpening[0];
+
+    // The plugin's own vactrol, as the reference makes it: tuned for the host rate, a
+    // step a host sample. It is where in7 was, to the six digits in7 was read at.
+    const auto plugin = [&](bool closing, size_t call) {
+        aalto2mod::Vactrol v = tunedFor(1.f / kHostRate);
+        v.y = closing ? 1.f : 0.f;
+        for (size_t i = 0; i < 32 * call; ++i) {
+            table().vactrolProcess(&v, closing ? 0.f : 1.f);
+        }
+        return static_cast<double>(v.y);
+    };
+    for (size_t call = 1; call <= kClosingCalls; ++call) {
+        CHECK_NEAR(plugin(true, call), kClosing[call - 1] / kSettled, 1e-6);
+    }
+    for (size_t call = 1; call <= kOpeningCalls; ++call) {
+        CHECK_NEAR(plugin(false, call), kOpening[call - 1] / kSettled, 1e-6);
+    }
+
+    // A route's vactrol: tuned for the core rate, a step a core sample, two for each of
+    // the plugin's. At the end of the same core calls it has fallen as far as the
+    // plugin's did, to within two parts in ten thousand; on the rise, which is over in
+    // a millisecond, to within three parts in a thousand after the first call, two in
+    // ten thousand after the second and one in a hundred thousand after the third.
+    const auto route = [&](bool closing, size_t call) {
+        aalto2mod::Vactrol v = tuned(kHostRate);
+        v.y = closing ? 1.f : 0.f;
+        for (size_t i = 0; i < 64 * call; ++i) {
+            table().vactrolProcess(&v, closing ? 0.f : 1.f);
+        }
+        return static_cast<double>(v.y);
+    };
+    for (size_t call = 1; call <= kClosingCalls; ++call) {
+        CHECK_NEAR(route(true, call), kClosing[call - 1] / kSettled, 2e-4);
+    }
+    const double kOpeningSlack[] = {3e-3, 2e-4, 1e-5, 1e-5};
+    static_assert(sizeof kOpeningSlack / sizeof kOpeningSlack[0] == kOpeningCalls);
+    for (size_t call = 1; call <= kOpeningCalls; ++call) {
+        CHECK_NEAR(route(false, call), kOpening[call - 1] / kSettled, kOpeningSlack[call - 1]);
+    }
+}
+
+TEST(the_vactrol_takes_the_same_time_at_every_rate)
+{
+    // The plugin's vactrol is tuned for the rate it is stepped at, and so is a route's.
+    // A release from 1 to level, where it still runs at coefDown alone, takes so many
+    // steps as the rate calls for: the same milliseconds at every host rate, to within
+    // the rounding of a step, and at each of them about the 7 ms the curve gives.
+    for (float host : {44100.f, 48000.f, 96000.f}) {
+        const aalto2mod::Vactrol v = tuned(host);
+        double y = 1.0;
+        size_t steps = 0;
+        while (y >= static_cast<double>(v.level)) {
+            y = referenceStep(y, 0.0, v);
+            ++steps;
+        }
+        CHECK_NEAR(static_cast<double>(steps) / (2.0 * host), 7.23e-3, 2e-5);
+    }
+}
+
+TEST(the_vactrol_release_slows_as_it_dims)
+{
+    // The plugin's curve, from y 1 toward 0 at the core rate of a 48 kHz host. While
+    // y is above level the release is an exponential of coefDown a step, and half of
+    // it is gone in 7 ms. Below level the rate blends toward coefScale, a hundred
+    // times slower, and the deeper it dims the slower it goes: -20 dB at 48 ms,
+    // -40 dB at 0.42 s, -60 dB at 1.9 s, and below the snap at 8.9 s. An exponential
+    // of one rate takes as long from the top to -20 dB as from there to -40 dB; this
+    // one takes nearly eight times as long.
+    const aalto2mod::Vactrol v = tuned(kHostRate);
+
+    struct Landmark {
+        double below; // the y the fall has to get under
+        double ms;    // about when it does, in milliseconds at the core rate
+        double slack; // give or take
+    };
+    const Landmark kLandmarks[] = {
+        {0.5, 7.2, 0.1},      {0.1, 48.2, 0.5},      {0.01, 422.0, 3.0},
+        {1e-3, 1880.0, 10.0}, {kSnap, 8900.0, 60.0},
+    };
+    constexpr size_t kCount = sizeof kLandmarks / sizeof kLandmarks[0];
+    size_t expected[kCount] = {};
+
+    // The double reference says when.
+    double y = 1.0;
+    size_t steps = 0;
+    for (size_t i = 0; i < kCount; ++i) {
+        while (y >= kLandmarks[i].below) {
+            y = referenceStep(y, 0.0, v);
+            ++steps;
+        }
+        expected[i] = steps;
+        CHECK_NEAR(
+            static_cast<double>(steps) * 1e3 / kCoreRate, kLandmarks[i].ms, kLandmarks[i].slack
+        );
+    }
+    // Nearly eight times as long from -20 dB to -40 dB as from the top to -20 dB.
+    CHECK(static_cast<double>(expected[2] - expected[1]) > 7.5 * static_cast<double>(expected[1]));
+
+    // The float vactrol, through the route's own step, gets there at the same steps to
+    // within a step in 500: the whole of the curve, fast part and slow, is the
+    // plugin's and not only where it is fast.
+    aalto2mod::Vactrol f = v;
+    f.y = 1.f;
+    size_t seen = 0;
+    size_t i = 0;
+    while (f.y != 0.f && i < kCount) {
+        const float value = aalto2mod::stepVactrol(f, 0.f, table().vactrolProcess);
+        ++seen;
+        // A fall only, and never by a cut while it is still above the snap.
+        if (value != 0.f) {
+            CHECK(value < 1.f);
+            CHECK(std::fabs(value) >= kSnap);
+        }
+        while (i < kCount && std::fabs(static_cast<double>(value)) < kLandmarks[i].below) {
+            CHECK_NEAR(
+                static_cast<double>(seen), static_cast<double>(expected[i]),
+                static_cast<double>(expected[i]) / 500.0
+            );
+            ++i;
+        }
+    }
+    CHECK_EQ(i, kCount);
+    CHECK_EQ(f.y, 0.f);
+}
+
+TEST(stepVactrol_snaps_to_exactly_zero_at_zero_target)
+{
+    // From a non-zero y ...
+    aalto2mod::Vactrol v = tuned(kHostRate);
+    for (size_t i = 0; i < 8192; ++i) {
+        aalto2mod::stepVactrol(v, 1.f, table().vactrolProcess);
+    }
+    CHECK(v.y > 0.99f);
+    CHECK(v.y <= 1.f);
+
+    // ... repeated steps toward 0 reach exactly 0. On the way every value is one
+    // reference step below the one before, and nothing at or above the threshold is
+    // cut off.
+    const size_t kLimit = 1'000'000;
+    size_t calls = 0;
+    float previous = v.y;
+    bool oneStepAtATime = true;
+    bool nothingCutOff = true;
+    while (v.y != 0.f && calls < kLimit) {
+        previous = v.y;
+        const float y = aalto2mod::stepVactrol(v, 0.f, table().vactrolProcess);
+        ++calls;
+        if (y != 0.f) {
+            const double expected = referenceStep(previous, 0.0, v);
+            // One step down, and what the step returns is the vactrol's value.
+            oneStepAtATime = oneStepAtATime && y == v.y && y < previous &&
+                             std::fabs(static_cast<double>(y) - expected) <= 1e-6 * expected;
+            nothingCutOff = nothingCutOff && std::fabs(y) >= kSnap;
+        }
+    }
+    CHECK_EQ(v.y, 0.f);
+    CHECK(calls < kLimit);
+    CHECK(oneStepAtATime);
+    CHECK(nothingCutOff);
+    // The last value before the zero was still above the threshold.
+    CHECK(previous >= kSnap);
+    // It took as long as the plugin's curve needs to fall below the threshold, about
+    // 854,000 core samples, to within a step in 500.
+    double y = 1.0;
+    size_t expected = 0;
+    while (y >= static_cast<double>(kSnap)) {
+        y = referenceStep(y, 0.0, v);
+        ++expected;
+    }
+    CHECK_NEAR(
+        static_cast<double>(calls), static_cast<double>(expected),
+        static_cast<double>(expected) / 500.0
+    );
+
+    // And it stays there.
+    for (size_t i = 0; i < 1000; ++i) {
+        CHECK_EQ(aalto2mod::stepVactrol(v, 0.f, table().vactrolProcess), 0.f);
+    }
+
+    // A non-zero target never snaps, however small: the fall from 1 toward 1e-7 passes
+    // through everything the zero target snaps away, and arrives there.
+    aalto2mod::Vactrol tiny = tuned(kHostRate);
+    tiny.y = 1.f;
+    float lowest = 1.f;
+    bool allPositive = true;
+    for (size_t i = 0; i < 2'000'000; ++i) {
+        const float value = aalto2mod::stepVactrol(tiny, 1e-7f, table().vactrolProcess);
+        allPositive = allPositive && value > 0.f;
+        lowest = std::min(lowest, value);
+    }
+    CHECK(allPositive);
+    CHECK(lowest < kSnap);
+    CHECK_NEAR(tiny.y, 1e-7f, 1e-9f);
+}
+
+// ---- The AM route -----------------------------------------------------------------------------
+
 TEST(applyAm_leaves_the_carrier_untouched_when_off)
 {
     // Off, with the whole index knob behind it: it is the toggle alone that keeps the
@@ -192,17 +605,17 @@ TEST(applyAm_leaves_the_carrier_untouched_when_off)
     fillAwkward(carrier, mod);
     std::memcpy(before, carrier, sizeof before);
 
-    aalto2mod::Smoother s{0.f}; // fresh
-    aalto2mod::applyAm(carrier, mod, 1.f, 0.f, s);
+    aalto2mod::Vactrol v = tuned(kHostRate); // fresh
+    aalto2mod::applyAm(carrier, mod, 1.f, 0.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(carrier, before, kBlock), kBlock);
     // A route that is off has nothing to fade back from.
-    CHECK_EQ(s.y, 0.f);
+    CHECK_EQ(v.y, 0.f);
 
     // The second block of the invocation, and with nothing to modulate either: every
     // bit as it was, again.
-    aalto2mod::applyAm(carrier, mod, 0.f, 0.f, s);
+    aalto2mod::applyAm(carrier, mod, 0.f, 0.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(carrier, before, kBlock), kBlock);
-    CHECK_EQ(s.y, 0.f);
+    CHECK_EQ(v.y, 0.f);
 }
 
 TEST(applyAm_at_full_depth_follows_the_crossfade)
@@ -214,21 +627,21 @@ TEST(applyAm_at_full_depth_follows_the_crossfade)
 
     // depth 1, enabled 1: the crossfade goes all the way from the carrier to the
     // carrier times the modulator. Every block works on a fresh copy of the carrier, as
-    // the core writes one before each of its calls; only the smoother carries over.
-    aalto2mod::Smoother s{0.f};
+    // the core writes one before each of its calls; only the vactrol carries over.
+    aalto2mod::Vactrol v = tuned(kHostRate);
     float last[kBlock];
     for (size_t block = 0; block < 128; ++block) {
         float carrier[kBlock];
         fillBlock(carrier, kDry);
-        aalto2mod::applyAm(carrier, modulation, 1.f, 1.f, s);
+        aalto2mod::applyAm(carrier, modulation, 1.f, 1.f, v, table().vactrolProcess);
         for (size_t i = 0; i < kBlock; ++i) {
             // Never past either end of the crossfade.
             CHECK(carrier[i] <= kDry);
             CHECK(carrier[i] >= kDry * kMod);
             // The first block, sample by sample, against the formula:
-            // carrier * ((1 - r) + r * mod), r one attack step further per sample.
+            // carrier * ((1 - r) + r * mod), r one rise step further per sample.
             if (block == 0) {
-                const double r = referenceR(0.0, 1.0, i + 1);
+                const double r = referenceR(0.0, 1.0, i + 1, v);
                 CHECK_NEAR(carrier[i], kDry * ((1.0 - r) + r * kMod), 1e-6);
             }
         }
@@ -243,11 +656,11 @@ TEST(applyAm_at_full_depth_follows_the_crossfade)
 
     // The depth is where the crossfade stops: at half the knob it ends halfway between
     // the carrier and the modulated carrier, 0.25 * (0.5 + 0.5 * 0.5).
-    aalto2mod::Smoother half{0.f};
+    aalto2mod::Vactrol half = tuned(kHostRate);
     for (size_t block = 0; block < 128; ++block) {
         float carrier[kBlock];
         fillBlock(carrier, kDry);
-        aalto2mod::applyAm(carrier, modulation, 0.5f, 1.f, half);
+        aalto2mod::applyAm(carrier, modulation, 0.5f, 1.f, half, table().vactrolProcess);
         if (block == 127) {
             for (size_t i = 0; i < kBlock; ++i) {
                 CHECK_NEAR(carrier[i], kDry * 0.75f, 1e-3);
@@ -265,126 +678,71 @@ TEST(applyAm_ramps_instead_of_stepping)
     float carrier[kBlock];
     fillBlock(carrier, 1.f);
 
-    aalto2mod::Smoother s{0.f};
-    aalto2mod::applyAm(carrier, modulation, 1.f, 1.f, s);
-    // The first sample has moved one attack step from the carrier, no further.
-    CHECK_NEAR(carrier[0], 1.f - 2.f * kAttack, 1e-6);
+    // A rise moves the crossfade by coefUp of what is left of the way, so no sample
+    // moves the carrier by more than 2 * coefUp: the margin is float rounding.
+    aalto2mod::Vactrol v = tuned(kHostRate);
+    const float kMaxRiseStep = 2.f * v.coefUp + 1e-6f;
+    aalto2mod::applyAm(carrier, modulation, 1.f, 1.f, v, table().vactrolProcess);
+    // The first sample has moved one rise step from the carrier, no further.
+    CHECK_NEAR(carrier[0], 1.f - 2.f * v.coefUp, 1e-6);
     // A step would have written the modulated -1 at once.
-    CHECK(carrier[0] > 0.9f);
+    CHECK(carrier[0] > 0.89f);
     // And the block slides: every sample below the one before, and never by more than
-    // one attack step's worth.
+    // one rise step's worth.
     for (size_t i = 1; i < kBlock; ++i) {
         CHECK(carrier[i] < carrier[i - 1]);
-        CHECK(carrier[i - 1] - carrier[i] <= kMaxStep);
+        CHECK(carrier[i - 1] - carrier[i] <= kMaxRiseStep);
     }
-    // After one block the crossfade has covered 1 - (1 - kAttack)^64, about 20 per cent.
-    CHECK_NEAR(carrier[kBlock - 1], 1.0 - 2.0 * referenceR(0.0, 1.0, kBlock), 1e-5);
+    // After one block the crossfade has covered 1 - (1 - coefUp)^64, about 97 per cent.
+    CHECK_NEAR(carrier[kBlock - 1], 1.0 - 2.0 * referenceR(0.0, 1.0, kBlock, v), 1e-5);
 
     // The same on the way back. Let the crossfade settle at 1 ...
     for (size_t block = 0; block < 128; ++block) {
         float settled[kBlock];
         fillBlock(settled, 1.f);
-        aalto2mod::applyAm(settled, modulation, 1.f, 1.f, s);
+        aalto2mod::applyAm(settled, modulation, 1.f, 1.f, v, table().vactrolProcess);
     }
-    CHECK(s.y > 0.9999f);
-    CHECK(s.y <= 1.f);
-    const double settledY = s.y;
+    CHECK(v.y > 0.9999f);
+    CHECK(v.y <= 1.f);
+    const double settledY = v.y;
     // ... then switch the route off over a buffer the core just wrote. Until this call
     // the route turned that buffer into 1 * ((1 - y) + y * -1); the sample it writes
-    // now is one release step on from there, back toward the carrier.
+    // now is one release step on from there, back toward the carrier. A release moves
+    // the crossfade by no more than coefDown of itself, a fifth of what a rise may.
     float release[kBlock];
     fillBlock(release, 1.f);
-    aalto2mod::applyAm(release, modulation, 1.f, 0.f, s);
+    aalto2mod::applyAm(release, modulation, 1.f, 0.f, v, table().vactrolProcess);
+    const float kMaxFallStep = 2.f * v.coefDown + 1e-6f;
     const double beforeSwitch = 1.0 - 2.0 * settledY;
-    CHECK_NEAR(release[0], 1.0 - 2.0 * referenceR(settledY, 0.0, 1), 1e-6);
+    CHECK_NEAR(release[0], 1.0 - 2.0 * referenceStep(settledY, 0.0, v), 1e-6);
     CHECK(release[0] > beforeSwitch);
-    CHECK(release[0] - beforeSwitch <= kMaxStep);
+    CHECK(release[0] - beforeSwitch <= kMaxFallStep);
+    CHECK(kMaxFallStep < kMaxRiseStep / 20.f);
     // And the block slides back: every sample above the one before, one step at a time.
     for (size_t i = 1; i < kBlock; ++i) {
         CHECK(release[i] > release[i - 1]);
-        CHECK(release[i] - release[i - 1] <= kMaxStep);
+        CHECK(release[i] - release[i - 1] <= kMaxFallStep);
     }
 
-    // The fade back runs until the smoother is exactly zero, and from then on nothing
-    // is written, whatever the modulator holds.
+    // The fade back runs until the vactrol is exactly zero — about 13,400 blocks, for
+    // the plugin's curve — and from then on nothing is written, whatever the modulator
+    // holds.
     float fading[kBlock];
     alignas(16) float mod[kBlock];
     size_t blocks = 1; // the block above
-    while (s.y != 0.f && blocks < 1000) {
+    while (v.y != 0.f && blocks < 20'000) {
         ++blocks;
         fillBlock(fading, 1.f);
-        aalto2mod::applyAm(fading, modulation, 1.f, 0.f, s);
+        aalto2mod::applyAm(fading, modulation, 1.f, 0.f, v, table().vactrolProcess);
     }
-    CHECK_EQ(s.y, 0.f);
-    CHECK(blocks < 1000);
+    CHECK_EQ(v.y, 0.f);
+    CHECK(blocks > 10'000);
+    CHECK(blocks < 20'000);
     fillAwkward(fading, mod);
     alignas(16) float before[kBlock];
     std::memcpy(before, fading, sizeof before);
-    aalto2mod::applyAm(fading, mod, 1.f, 0.f, s);
+    aalto2mod::applyAm(fading, mod, 1.f, 0.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(fading, before, kBlock), kBlock);
-}
-
-TEST(smoother_snaps_to_exactly_zero_at_zero_target)
-{
-    // From a non-zero y ...
-    aalto2mod::Smoother s{0.f};
-    for (size_t i = 0; i < 8192; ++i) {
-        s.next(1.f);
-    }
-    CHECK(s.y > 0.99f);
-    CHECK(s.y <= 1.f);
-
-    // ... repeated next(0) reaches exactly 0. On the way every value is one release
-    // step below the one before, and nothing at or above the threshold is cut off.
-    const size_t kLimit = 20000;
-    size_t calls = 0;
-    float previous = s.y;
-    bool oneStepAtATime = true;
-    bool nothingCutOff = true;
-    while (s.y != 0.f && calls < kLimit) {
-        previous = s.y;
-        const float y = s.next(0.f);
-        ++calls;
-        if (y != 0.f) {
-            const double expected = referenceR(previous, 0.0, 1);
-            // One release step down, and what next() returns is the smoother's value.
-            oneStepAtATime = oneStepAtATime && y == s.y && y < previous &&
-                             std::fabs(static_cast<double>(y) - expected) <= 1e-6 * expected;
-            nothingCutOff = nothingCutOff && std::fabs(y) >= kSnap;
-        }
-    }
-    CHECK_EQ(s.y, 0.f);
-    CHECK(calls < kLimit);
-    CHECK(oneStepAtATime);
-    CHECK(nothingCutOff);
-    // The last value before the zero was still above the threshold.
-    CHECK(previous >= kSnap);
-    // It took as long as the decay needs to fall below the threshold, to within a
-    // step: log(1e-6) / log(1 - kReleasePerSample) steps, about 13,800 (144 ms).
-    const double expected = std::ceil(
-        std::log(static_cast<double>(kSnap)) / std::log(1.0 - static_cast<double>(kRelease))
-    );
-    CHECK(calls + 1 >= static_cast<size_t>(expected));
-    CHECK(calls <= static_cast<size_t>(expected) + 1);
-
-    // And it stays there.
-    for (size_t i = 0; i < 1000; ++i) {
-        CHECK_EQ(s.next(0.f), 0.f);
-    }
-
-    // A non-zero target never snaps, however small: the decay from 1 toward 1e-7 passes
-    // through everything the zero target snaps away, and arrives there.
-    aalto2mod::Smoother tiny{1.f};
-    float lowest = 1.f;
-    bool allPositive = true;
-    for (size_t i = 0; i < 30000; ++i) {
-        const float y = tiny.next(1e-7f);
-        allPositive = allPositive && y > 0.f;
-        lowest = std::min(lowest, y);
-    }
-    CHECK(allPositive);
-    CHECK(lowest < kSnap);
-    CHECK_NEAR(tiny.y, 1e-7f, 1e-9f);
 }
 
 TEST(applyAm_at_zero_depth_leaves_the_carrier_bit_identical)
@@ -399,40 +757,18 @@ TEST(applyAm_at_zero_depth_leaves_the_carrier_bit_identical)
 
     const float depth = aalto2mod::depthFromIndex(0.f);
     CHECK_EQ(depth, 0.f);
-    aalto2mod::Smoother s{0.f};
-    aalto2mod::applyAm(carrier, mod, depth, 1.f, s);
+    aalto2mod::Vactrol v = tuned(kHostRate);
+    aalto2mod::applyAm(carrier, mod, depth, 1.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(carrier, before, kBlock), kBlock);
-    CHECK_EQ(s.y, 0.f);
+    CHECK_EQ(v.y, 0.f);
 
     // The second block of the invocation, same.
-    aalto2mod::applyAm(carrier, mod, depth, 1.f, s);
+    aalto2mod::applyAm(carrier, mod, depth, 1.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(carrier, before, kBlock), kBlock);
-    CHECK_EQ(s.y, 0.f);
+    CHECK_EQ(v.y, 0.f);
 }
 
 // ---- The timbre route ------------------------------------------------------------------------
-
-namespace {
-
-// The largest change one sample can make in the ramp test below: the modulator is 1
-// there, so one attack step moves the fold amount by kAttackPerSample; the margin is
-// float rounding.
-constexpr float kMaxSwingStep = kAttack + 1e-6f;
-
-// What the route makes of a timbre argument and a modulator sample at crossfade
-// factor r, in double: the whole knob's range either way around the knob, and a clamp
-// that sends everything below the range, and every NaN, to 0. The reference the float
-// code is held to.
-double referenceTimbre(double t, double mod, double r)
-{
-    const double v = t + r * mod;
-    if (!(v > 0.0)) {
-        return 0.0;
-    }
-    return v > 1.0 ? 1.0 : v;
-}
-
-} // namespace
 
 TEST(applyTimbreMod_leaves_the_buffer_untouched_when_off)
 {
@@ -446,17 +782,17 @@ TEST(applyTimbreMod_leaves_the_buffer_untouched_when_off)
     fillAwkward(timbre, mod);
     std::memcpy(before, timbre, sizeof before);
 
-    aalto2mod::Smoother s{0.f}; // fresh
-    aalto2mod::applyTimbreMod(timbre, mod, 1.f, 0.f, s);
+    aalto2mod::Vactrol v = tuned(kHostRate); // fresh
+    aalto2mod::applyTimbreMod(timbre, mod, 1.f, 0.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(timbre, before, kBlock), kBlock);
     // A route that is off has nothing to fade back from.
-    CHECK_EQ(s.y, 0.f);
+    CHECK_EQ(v.y, 0.f);
 
     // The second block of the invocation, and with nothing to modulate either: every
     // bit as it was, again.
-    aalto2mod::applyTimbreMod(timbre, mod, 0.f, 0.f, s);
+    aalto2mod::applyTimbreMod(timbre, mod, 0.f, 0.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(timbre, before, kBlock), kBlock);
-    CHECK_EQ(s.y, 0.f);
+    CHECK_EQ(v.y, 0.f);
 }
 
 TEST(applyTimbreMod_sweeps_the_whole_range_at_full_depth)
@@ -465,77 +801,77 @@ TEST(applyTimbreMod_sweeps_the_whole_range_at_full_depth)
     // to either side of where the knob stands, t + r * mod: with the knob in the middle
     // a settled modulator of +1 ends past the top of the range, clamped at it, and one
     // of -1 past the bottom, clamped at that. Every block works on a fresh copy of the
-    // buffer, as the resampler draws one before each core call; only the smoother
+    // buffer, as the resampler draws one before each core call; only the vactrol
     // carries over.
     //
     // Runs 128 blocks over fresh buffers filled with 0.5, leaves the first and the last
-    // block in `first` and `last`, and returns the smoother.
+    // block in `first` and `last`, and returns the vactrol.
     const auto sweep = [&](float modValue, float depth, float (&first)[kBlock],
                            float (&last)[kBlock]) {
-        aalto2mod::Smoother s{0.f};
+        aalto2mod::Vactrol v = tuned(kHostRate);
         for (size_t block = 0; block < 128; ++block) {
             float timbre[kBlock];
             fillBlock(timbre, 0.5f);
             float mod[kBlock];
             fillBlock(mod, modValue);
-            aalto2mod::applyTimbreMod(timbre, mod, depth, 1.f, s);
+            aalto2mod::applyTimbreMod(timbre, mod, depth, 1.f, v, table().vactrolProcess);
             if (block == 0) {
                 std::memcpy(first, timbre, sizeof first);
             }
             std::memcpy(last, timbre, sizeof last);
         }
-        return s.y;
+        return v;
     };
 
     float first[kBlock];
     float last[kBlock];
 
-    // mod +1: the first block sample by sample, r one attack step further per sample,
-    // still inside the range on the way up ...
-    float y = sweep(1.f, 1.f, first, last);
+    // mod +1: the first block sample by sample, r one rise step further per sample,
+    // which runs into the top of the range before the block is out ...
+    aalto2mod::Vactrol v = sweep(1.f, 1.f, first, last);
     for (size_t i = 0; i < kBlock; ++i) {
         CHECK(first[i] <= 1.f);
         CHECK(first[i] >= 0.5f);
-        CHECK_NEAR(first[i], 0.5 + referenceR(0.0, 1.0, i + 1), 1e-6);
+        CHECK_NEAR(first[i], referenceTimbre(0.5, 1.0, referenceR(0.0, 1.0, i + 1, v)), 1e-6);
     }
     // ... and the last block clamped at the top of the range.
-    CHECK(y > 0.9999f);
-    CHECK(y <= 1.f);
+    CHECK(v.y > 0.9999f);
+    CHECK(v.y <= 1.f);
     for (size_t i = 0; i < kBlock; ++i) {
         CHECK_NEAR(last[i], 1.f, 1e-3);
     }
 
     // mod -1: the mirror image, clamped at the bottom of the range.
-    y = sweep(-1.f, 1.f, first, last);
+    v = sweep(-1.f, 1.f, first, last);
     for (size_t i = 0; i < kBlock; ++i) {
         CHECK(first[i] >= 0.f);
         CHECK(first[i] <= 0.5f);
-        CHECK_NEAR(first[i], 0.5 - referenceR(0.0, 1.0, i + 1), 1e-6);
+        CHECK_NEAR(first[i], referenceTimbre(0.5, -1.0, referenceR(0.0, 1.0, i + 1, v)), 1e-6);
     }
-    CHECK(y > 0.9999f);
+    CHECK(v.y > 0.9999f);
     for (size_t i = 0; i < kBlock; ++i) {
         CHECK_NEAR(last[i], 0.f, 1e-3);
     }
 
     // The depth is the swing: at half the depth the sweep settles on the ends of the
     // range, at a quarter of it a quarter of the range from the knob.
-    y = sweep(1.f, 0.5f, first, last);
-    CHECK_NEAR(y, 0.5f, 1e-4f);
+    v = sweep(1.f, 0.5f, first, last);
+    CHECK_NEAR(v.y, 0.5f, 1e-4f);
     for (size_t i = 0; i < kBlock; ++i) {
         CHECK_NEAR(last[i], 1.f, 1e-3);
     }
-    y = sweep(-1.f, 0.5f, first, last);
-    CHECK_NEAR(y, 0.5f, 1e-4f);
+    v = sweep(-1.f, 0.5f, first, last);
+    CHECK_NEAR(v.y, 0.5f, 1e-4f);
     for (size_t i = 0; i < kBlock; ++i) {
         CHECK_NEAR(last[i], 0.f, 1e-3);
     }
-    y = sweep(1.f, 0.25f, first, last);
-    CHECK_NEAR(y, 0.25f, 1e-4f);
+    v = sweep(1.f, 0.25f, first, last);
+    CHECK_NEAR(v.y, 0.25f, 1e-4f);
     for (size_t i = 0; i < kBlock; ++i) {
         CHECK_NEAR(last[i], 0.75f, 1e-3);
     }
-    y = sweep(-1.f, 0.25f, first, last);
-    CHECK_NEAR(y, 0.25f, 1e-4f);
+    v = sweep(-1.f, 0.25f, first, last);
+    CHECK_NEAR(v.y, 0.25f, 1e-4f);
     for (size_t i = 0; i < kBlock; ++i) {
         CHECK_NEAR(last[i], 0.25f, 1e-3);
     }
@@ -544,69 +880,73 @@ TEST(applyTimbreMod_sweeps_the_whole_range_at_full_depth)
 TEST(applyTimbreMod_ramps_instead_of_stepping)
 {
     // timbre 0, mod +1, depth 1, enabled 1: the fold amount slides from the bottom of
-    // the range toward the top. The knob at 0, not at 0.5: at the full depth the
-    // settled swing from 0.5 reaches past the top of the range, and there the clamp
-    // would hold the settled and releasing blocks flat at 1, with no slide in them.
+    // the range toward the top, as far as r itself. The knob at 0, not at 0.5: at the
+    // full depth the settled swing from 0.5 reaches past the top of the range, and
+    // there the clamp would hold the settled and releasing blocks flat at 1, with no
+    // slide in them.
     float mod[kBlock];
     fillBlock(mod, 1.f);
-    aalto2mod::Smoother s{0.f};
+    aalto2mod::Vactrol v = tuned(kHostRate);
     float timbre[kBlock];
     fillBlock(timbre, 0.f);
-    aalto2mod::applyTimbreMod(timbre, mod, 1.f, 1.f, s);
-    // The first sample has moved one attack step's worth, no further.
-    CHECK_NEAR(timbre[0], kAttack, 1e-6);
+    aalto2mod::applyTimbreMod(timbre, mod, 1.f, 1.f, v, table().vactrolProcess);
+    // The first sample has moved one rise step, no further.
+    CHECK_NEAR(timbre[0], v.coefUp, 1e-6);
     // A step would have written the end of the swing at once.
-    CHECK(timbre[0] < 0.02f);
+    CHECK(timbre[0] < 0.06f);
     // And the block slides: every sample above the one before, and never by more than
-    // one attack step's worth.
+    // one rise step's worth.
+    const float kMaxRiseStep = v.coefUp + 1e-6f;
     for (size_t i = 1; i < kBlock; ++i) {
         CHECK(timbre[i] > timbre[i - 1]);
-        CHECK(timbre[i] - timbre[i - 1] <= kMaxSwingStep);
+        CHECK(timbre[i] - timbre[i - 1] <= kMaxRiseStep);
     }
-    // After one block the swing has covered 1 - (1 - kAttack)^64, about 20 per cent.
-    CHECK_NEAR(timbre[kBlock - 1], referenceR(0.0, 1.0, kBlock), 1e-5);
+    // After one block the swing has covered 1 - (1 - coefUp)^64, about 97 per cent.
+    CHECK_NEAR(timbre[kBlock - 1], referenceR(0.0, 1.0, kBlock, v), 1e-5);
 
     // The same on the way back. Let the swing settle at its full size ...
     for (size_t block = 0; block < 128; ++block) {
         float settled[kBlock];
         fillBlock(settled, 0.f);
-        aalto2mod::applyTimbreMod(settled, mod, 1.f, 1.f, s);
+        aalto2mod::applyTimbreMod(settled, mod, 1.f, 1.f, v, table().vactrolProcess);
     }
-    CHECK(s.y > 0.9999f);
-    CHECK(s.y <= 1.f);
-    const double settledY = s.y;
+    CHECK(v.y > 0.9999f);
+    CHECK(v.y <= 1.f);
+    const double settledY = v.y;
     // ... then switch the route off over a buffer the resampler just drew. Until this
     // call the route turned that buffer into y itself; the sample it writes now is one
     // release step on from there, back toward the knob.
     float release[kBlock];
     fillBlock(release, 0.f);
-    aalto2mod::applyTimbreMod(release, mod, 1.f, 0.f, s);
+    aalto2mod::applyTimbreMod(release, mod, 1.f, 0.f, v, table().vactrolProcess);
+    const float kMaxFallStep = v.coefDown + 1e-6f;
     const double beforeSwitch = settledY;
-    CHECK_NEAR(release[0], referenceR(settledY, 0.0, 1), 1e-6);
+    CHECK_NEAR(release[0], referenceStep(settledY, 0.0, v), 1e-6);
     CHECK(release[0] < beforeSwitch);
-    CHECK(beforeSwitch - release[0] <= kMaxSwingStep);
+    CHECK(beforeSwitch - release[0] <= kMaxFallStep);
     // And the block slides back: every sample below the one before, one step at a time.
     for (size_t i = 1; i < kBlock; ++i) {
         CHECK(release[i] < release[i - 1]);
-        CHECK(release[i - 1] - release[i] <= kMaxSwingStep);
+        CHECK(release[i - 1] - release[i] <= kMaxFallStep);
     }
 
-    // The fade back runs until the smoother is exactly zero, and from then on nothing is
+    // The fade back runs until the vactrol is exactly zero, and from then on nothing is
     // written, whatever the modulator holds.
     float fading[kBlock];
     alignas(16) float poison[kBlock];
     size_t blocks = 1; // the block above
-    while (s.y != 0.f && blocks < 1000) {
+    while (v.y != 0.f && blocks < 20'000) {
         ++blocks;
         fillBlock(fading, 0.f);
-        aalto2mod::applyTimbreMod(fading, mod, 1.f, 0.f, s);
+        aalto2mod::applyTimbreMod(fading, mod, 1.f, 0.f, v, table().vactrolProcess);
     }
-    CHECK_EQ(s.y, 0.f);
-    CHECK(blocks < 1000);
+    CHECK_EQ(v.y, 0.f);
+    CHECK(blocks > 10'000);
+    CHECK(blocks < 20'000);
     fillAwkward(fading, poison);
     alignas(16) float before[kBlock];
     std::memcpy(before, fading, sizeof before);
-    aalto2mod::applyTimbreMod(fading, poison, 1.f, 0.f, s);
+    aalto2mod::applyTimbreMod(fading, poison, 1.f, 0.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(fading, before, kBlock), kBlock);
 }
 
@@ -619,22 +959,22 @@ TEST(applyTimbreMod_is_finite_at_extremes)
     const float kNaN = std::numeric_limits<float>::quiet_NaN();
     for (float t : {0.f, 1e-30f, 5.f, -1.f}) {
         for (float modValue : {-1.f, 1.f, kNaN, kInf, -kInf}) {
-            aalto2mod::Smoother s{0.f};
+            aalto2mod::Vactrol v = tuned(kHostRate);
             float mod[kBlock];
             fillBlock(mod, modValue);
 
-            // The first block, where the crossfade factor grows from one attack step to about
-            // 20 per cent: every sample finite, inside the knob's range, and what the formula
-            // makes of the two inputs.
+            // The first block, where the crossfade factor rises from one rise step to
+            // about 97 per cent: every sample finite, inside the knob's range, and what
+            // the formula makes of the two inputs.
             float first[kBlock];
             fillBlock(first, t);
-            aalto2mod::applyTimbreMod(first, mod, 1.f, 1.f, s);
+            aalto2mod::applyTimbreMod(first, mod, 1.f, 1.f, v, table().vactrolProcess);
             for (size_t i = 0; i < kBlock; ++i) {
                 CHECK(std::isfinite(first[i]));
                 CHECK(first[i] >= 0.f);
                 CHECK(first[i] <= 1.f);
                 CHECK_NEAR(
-                    first[i], referenceTimbre(t, modValue, referenceR(0.0, 1.0, i + 1)), 1e-6
+                    first[i], referenceTimbre(t, modValue, referenceR(0.0, 1.0, i + 1, v)), 1e-6
                 );
             }
 
@@ -642,22 +982,24 @@ TEST(applyTimbreMod_is_finite_at_extremes)
             for (size_t block = 1; block < 127; ++block) {
                 float settled[kBlock];
                 fillBlock(settled, t);
-                aalto2mod::applyTimbreMod(settled, mod, 1.f, 1.f, s);
+                aalto2mod::applyTimbreMod(settled, mod, 1.f, 1.f, v, table().vactrolProcess);
             }
-            const double y = s.y;
+            const double y = v.y;
             float last[kBlock];
             fillBlock(last, t);
-            aalto2mod::applyTimbreMod(last, mod, 1.f, 1.f, s);
+            aalto2mod::applyTimbreMod(last, mod, 1.f, 1.f, v, table().vactrolProcess);
             for (size_t i = 0; i < kBlock; ++i) {
                 CHECK(std::isfinite(last[i]));
                 CHECK(last[i] >= 0.f);
                 CHECK(last[i] <= 1.f);
-                // The looser tolerance is the float smoother's stall: near its target the
-                // per-sample increment falls below half an ulp and the value rests a few
-                // millionths short of it, at about 0.999994, while the double reference
-                // keeps creeping up, by about 4e-6 over a block. The first block above is
-                // far from the target and needs no such room.
-                CHECK_NEAR(last[i], referenceTimbre(t, modValue, referenceR(y, 1.0, i + 1)), 1e-5);
+                // The looser tolerance is the float vactrol's stall: near its target the
+                // per-step increment falls below half an ulp and the value rests a few
+                // millionths short of it, while the double reference keeps creeping up,
+                // by about 2e-6 over a block. The first block above is far from the
+                // target and needs no such room.
+                CHECK_NEAR(
+                    last[i], referenceTimbre(t, modValue, referenceR(y, 1.0, i + 1, v)), 1e-5
+                );
             }
         }
     }
@@ -667,8 +1009,8 @@ TEST(applyTimbreMod_is_finite_at_extremes)
     fillBlock(timbre, 0.5f);
     float mod[kBlock];
     fillBlock(mod, kNaN);
-    aalto2mod::Smoother s{0.f};
-    aalto2mod::applyTimbreMod(timbre, mod, 1.f, 1.f, s);
+    aalto2mod::Vactrol v = tuned(kHostRate);
+    aalto2mod::applyTimbreMod(timbre, mod, 1.f, 1.f, v, table().vactrolProcess);
     static const float kZeros[kBlock] = {};
     CHECK_EQ(firstDifference(timbre, kZeros, kBlock), kBlock);
 }
@@ -685,13 +1027,13 @@ TEST(applyTimbreMod_at_zero_depth_leaves_the_buffer_bit_identical)
 
     const float depth = aalto2mod::depthFromIndex(0.f);
     CHECK_EQ(depth, 0.f);
-    aalto2mod::Smoother s{0.f};
-    aalto2mod::applyTimbreMod(timbre, mod, depth, 1.f, s);
+    aalto2mod::Vactrol v = tuned(kHostRate);
+    aalto2mod::applyTimbreMod(timbre, mod, depth, 1.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(timbre, before, kBlock), kBlock);
-    CHECK_EQ(s.y, 0.f);
+    CHECK_EQ(v.y, 0.f);
 
     // The second block of the invocation, same.
-    aalto2mod::applyTimbreMod(timbre, mod, depth, 1.f, s);
+    aalto2mod::applyTimbreMod(timbre, mod, depth, 1.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(timbre, before, kBlock), kBlock);
-    CHECK_EQ(s.y, 0.f);
+    CHECK_EQ(v.y, 0.f);
 }
