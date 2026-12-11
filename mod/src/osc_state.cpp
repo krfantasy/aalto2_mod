@@ -64,8 +64,9 @@ Vactrol constructedVactrol()
 }
 
 // A new owner starts from zero: no depth behind it, its routes faded out, its vactrols
-// as the plugin constructs them and not yet tuned, and no timbre meter waiting: the
-// pair in the slot belongs to the oscillator that had it.
+// as the plugin constructs them and not yet tuned, no index row and its routes at the
+// first core call, and no timbre meter waiting: the pair in the slot belongs to the
+// oscillator that had it.
 void resetValues(OscState& slot)
 {
     slot.fm = 0.f;
@@ -78,6 +79,11 @@ void resetValues(OscState& slot)
     slot.tmMeterMin = 0.f;
     slot.tmMeterMax = 0.f;
     slot.tmMeterValid = false;
+    for (float& sample : slot.indexRow) {
+        sample = 0.f;
+    }
+    slot.amCall = 0;
+    slot.tmCall = 0;
 }
 
 // One whole claim of `slot` for `osc`: true when the slot is `osc`'s, stamped with
@@ -271,6 +277,18 @@ const float* gatedInput(OscState& st, const float* rows)
         row[i] = 0.f;
     }
     return st.gatedBlock;
+}
+
+void keepIndexRow(OscState& st, const float* rows)
+{
+    float* const kept = st.indexRow;
+    const float* const row =
+        rows == nullptr ? nullptr : rows + static_cast<size_t>(kRowIndex) * kOscInputRowFloats;
+    for (size_t i = 0; i < kOscInputRowFloats; ++i) {
+        kept[i] = row == nullptr ? 0.f : row[i];
+    }
+    st.amCall = 0;
+    st.tmCall = 0;
 }
 
 } // namespace aalto2mod

@@ -17,11 +17,23 @@ namespace aalto2mod {
 // vactrol once per one of them, and tunes it for that rate (dsp_facts.hpp).
 inline constexpr int kCoreBlockSamples = 64;
 
+// The host samples of the oscillator's index row that one core call draws on: the
+// oscillator runs its kCoreCallsPerVoiceBlock core calls over the 64 host samples of a
+// voice block, the first over the first half of every row and the second over the
+// second, so each host sample stands for the kCoreCallsPerVoiceBlock core samples
+// after it.
+inline constexpr int kHostSamplesPerCoreCall = kCoreBlockSamples / kCoreCallsPerVoiceBlock;
+
 // The depth the mod index knob stands for, as the parameter store reads it: real
 // units, where the full knob is kIndexFullScale (11). Half the knob is half depth,
 // and below zero or above the full knob the depth stays at 0 or 1. A reading that is
 // not greater than zero is depth 0, a NaN included.
 float depthFromIndex(float indexReal);
+
+// Whether any of the kHostSamplesPerCoreCall host samples of `index` gives a route a
+// depth: readings in real units, of which one greater than zero is enough, wherever it
+// stands. A row of zeros, of readings below the knob or of NaNs gives none.
+bool indexRowHasDepth(const float* index);
 
 // The plugin's ml::Vactrol, layout mirrored (aalto_build.hpp has its two functions):
 // 32 bytes that the plugin's own calcCoeffs and process work on. Its constructor
@@ -74,16 +86,21 @@ float stepVactrol(Vactrol& v, float target, VactrolProcessFn process);
 
 // The AM route over one block, in place: the carrier goes from dry to the carrier
 // times the modulator, `carrier[i] *= (1 - r[i]) + r[i] * mod[i]`, with r the vactrol's
-// value after one more step toward `depth * enabled` for each sample. `depth` is 0…1
-// (depthFromIndex) and `enabled` 1 or 0; when the route is switched off mid-fade the
-// caller keeps calling with `enabled` 0 until the vactrol is zero.
+// value after one more step toward `depth[i] * enabled` for each sample. `depth[i]` is
+// depthFromIndex of the index row's host sample the core sample `i` stands for: the
+// mod index as the plugin hands it to the oscillator, the knob and whatever is patched
+// into it, in real units. So the route follows a patch on the mod index as the FM does,
+// and takes the row no deeper than the full knob. `index` holds the
+// kHostSamplesPerCoreCall host samples of the row this core call draws on. `enabled` is
+// 1 or 0; when the route is switched off mid-fade the caller keeps calling with
+// `enabled` 0 until the vactrol is zero.
 //
 // A sample whose crossfade factor is exactly 0 is not written at all, not even
-// multiplied by 1. So the route switched on with the index at zero changes nothing,
-// bit for bit, and a modulator sample of inf or NaN never reaches the carrier while
-// the route is off.
+// multiplied by 1. So the route switched on over a row at zero changes nothing, bit
+// for bit, and a modulator sample of inf or NaN never reaches the carrier while the
+// route is off.
 void applyAm(
-    float* carrier, const float* mod, float depth, float enabled, Vactrol& v,
+    float* carrier, const float* mod, const float* index, float enabled, Vactrol& v,
     VactrolProcessFn process
 );
 
@@ -93,16 +110,16 @@ void applyAm(
 // around the knob's position, `t'[i] = clamp(t[i] + r[i] * mod[i], 0, 1)`: at full
 // depth the fold amount swings the knob's whole range to either side of where the
 // knob stands. `r` is the vactrol's value after one more step toward
-// `depth * enabled` for each sample, as with applyAm; a sample whose r is exactly 0 is
-// not written at all, so the route switched on with the index at zero changes
-// nothing, bit for bit.
+// `depth[i] * enabled` for each sample, the depth taken from the index row as applyAm
+// takes it; a sample whose r is exactly 0 is not written at all, so the route switched
+// on over a row at zero changes nothing, bit for bit.
 //
 // The clamp keeps the argument inside the knob's range. It is two comparisons rather
 // than std::clamp on purpose: a result that is not a number (a NaN modulator sample, or
 // a NaN already in the buffer) fails the first comparison and becomes 0, where
 // std::clamp would hand the NaN on to the waveshaper.
 void applyTimbreMod(
-    float* timbreArg, const float* mod, float depth, float enabled, Vactrol& v,
+    float* timbreArg, const float* mod, const float* index, float enabled, Vactrol& v,
     VactrolProcessFn process
 );
 

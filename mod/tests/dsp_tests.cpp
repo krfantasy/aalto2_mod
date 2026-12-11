@@ -15,8 +15,10 @@
 
 // The pure sample-processing functions of the AM and the timbre route, in the units
 // the hooks pass them: one block is the kCoreBlockSamples of one processCore call, the
-// crossfade factor runs from 0 (no modulation) to depth * enabled, and the vactrol is
-// the only thing a block inherits from the one before.
+// depth at each sample is depthFromIndex of one of the kHostSamplesPerCoreCall host
+// samples of the index row the call draws on (each standing for the two core samples
+// after it), the crossfade factor runs from 0 (no modulation) to that depth * enabled,
+// and the vactrol is the only thing a block inherits from the one before.
 //
 // The vactrol's math is the fake table's reference implementation of the plugin's
 // ml::Vactrol (fake_api.hpp). The routes run the plugin's own functions in production.
@@ -593,6 +595,59 @@ TEST(stepVactrol_snaps_to_exactly_zero_at_zero_target)
     CHECK_NEAR(tiny.y, 1e-7f, 1e-9f);
 }
 
+// ---- The depth of a route ---------------------------------------------------------------------
+
+// The host samples of the index row that one core call of an invocation draws on.
+constexpr size_t kIndexSamples = static_cast<size_t>(aalto2mod::kHostSamplesPerCoreCall);
+
+// The index row of a half-block, standing at the depth `depth` from sample to sample:
+// what the knob alone gives, as depthFromIndex reads it.
+void fillIndex(float (&index)[kIndexSamples], float depth)
+{
+    for (float& sample : index) {
+        sample = depth * aalto2mod::kIndexFullScale;
+    }
+}
+
+TEST(the_index_row_of_a_core_call_is_half_a_block_of_host_samples)
+{
+    // The oscillator runs two core calls of kCoreBlockSamples samples over the 64 host
+    // samples of a voice block, so one core call draws on half of the index row, and
+    // each of its samples stands for two core samples. (That the half is half of the
+    // row the plugin lays out is osc_state.hpp's to say, and osc_state_tests.cpp's.)
+    static_assert(aalto2mod::kCoreCallsPerVoiceBlock == 2);
+    static_assert(aalto2mod::kHostSamplesPerCoreCall == 32);
+    static_assert(kIndexSamples == 32);
+}
+
+TEST(indexRowHasDepth_is_true_where_a_sample_gives_a_route_a_depth)
+{
+    float index[kIndexSamples];
+
+    // The knob at zero, nothing patched: no depth anywhere.
+    fillIndex(index, 0.f);
+    CHECK(!aalto2mod::indexRowHasDepth(index));
+    // The knob itself.
+    fillIndex(index, 0.5f);
+    CHECK(aalto2mod::indexRowHasDepth(index));
+    // An envelope arriving: one host sample above zero is enough, wherever it is.
+    for (size_t at : {size_t{0}, kIndexSamples / 2, kIndexSamples - 1}) {
+        fillIndex(index, 0.f);
+        index[at] = 1e-3f;
+        CHECK(aalto2mod::indexRowHasDepth(index));
+    }
+    // What gives no depth: below the knob, and a reading that is not a number.
+    const float kNaN = std::numeric_limits<float>::quiet_NaN();
+    for (float dead : {-1.f, -std::numeric_limits<float>::infinity(), kNaN}) {
+        fillIndex(index, dead);
+        CHECK(!aalto2mod::indexRowHasDepth(index));
+    }
+    // A reading that is not a number beside one that is a depth: the depth counts.
+    fillIndex(index, kNaN);
+    index[kIndexSamples - 1] = 1.f;
+    CHECK(aalto2mod::indexRowHasDepth(index));
+}
+
 // ---- The AM route -----------------------------------------------------------------------------
 
 TEST(applyAm_leaves_the_carrier_untouched_when_off)
@@ -604,16 +659,19 @@ TEST(applyAm_leaves_the_carrier_untouched_when_off)
     alignas(16) float mod[kBlock];
     fillAwkward(carrier, mod);
     std::memcpy(before, carrier, sizeof before);
+    float index[kIndexSamples];
+    fillIndex(index, 1.f);
 
     aalto2mod::Vactrol v = tuned(kHostRate); // fresh
-    aalto2mod::applyAm(carrier, mod, 1.f, 0.f, v, table().vactrolProcess);
+    aalto2mod::applyAm(carrier, mod, index, 0.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(carrier, before, kBlock), kBlock);
     // A route that is off has nothing to fade back from.
     CHECK_EQ(v.y, 0.f);
 
     // The second block of the invocation, and with nothing to modulate either: every
     // bit as it was, again.
-    aalto2mod::applyAm(carrier, mod, 0.f, 0.f, v, table().vactrolProcess);
+    fillIndex(index, 0.f);
+    aalto2mod::applyAm(carrier, mod, index, 0.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(carrier, before, kBlock), kBlock);
     CHECK_EQ(v.y, 0.f);
 }
@@ -624,6 +682,8 @@ TEST(applyAm_at_full_depth_follows_the_crossfade)
     constexpr float kMod = 0.5f;
     float modulation[kBlock];
     fillBlock(modulation, kMod);
+    float index[kIndexSamples];
+    fillIndex(index, 1.f);
 
     // depth 1, enabled 1: the crossfade goes all the way from the carrier to the
     // carrier times the modulator. Every block works on a fresh copy of the carrier, as
@@ -633,7 +693,7 @@ TEST(applyAm_at_full_depth_follows_the_crossfade)
     for (size_t block = 0; block < 128; ++block) {
         float carrier[kBlock];
         fillBlock(carrier, kDry);
-        aalto2mod::applyAm(carrier, modulation, 1.f, 1.f, v, table().vactrolProcess);
+        aalto2mod::applyAm(carrier, modulation, index, 1.f, v, table().vactrolProcess);
         for (size_t i = 0; i < kBlock; ++i) {
             // Never past either end of the crossfade.
             CHECK(carrier[i] <= kDry);
@@ -657,10 +717,11 @@ TEST(applyAm_at_full_depth_follows_the_crossfade)
     // The depth is where the crossfade stops: at half the knob it ends halfway between
     // the carrier and the modulated carrier, 0.25 * (0.5 + 0.5 * 0.5).
     aalto2mod::Vactrol half = tuned(kHostRate);
+    fillIndex(index, 0.5f);
     for (size_t block = 0; block < 128; ++block) {
         float carrier[kBlock];
         fillBlock(carrier, kDry);
-        aalto2mod::applyAm(carrier, modulation, 0.5f, 1.f, half, table().vactrolProcess);
+        aalto2mod::applyAm(carrier, modulation, index, 1.f, half, table().vactrolProcess);
         if (block == 127) {
             for (size_t i = 0; i < kBlock; ++i) {
                 CHECK_NEAR(carrier[i], kDry * 0.75f, 1e-3);
@@ -677,12 +738,14 @@ TEST(applyAm_ramps_instead_of_stepping)
     fillBlock(modulation, -1.f);
     float carrier[kBlock];
     fillBlock(carrier, 1.f);
+    float index[kIndexSamples];
+    fillIndex(index, 1.f);
 
     // A rise moves the crossfade by coefUp of what is left of the way, so no sample
     // moves the carrier by more than 2 * coefUp: the margin is float rounding.
     aalto2mod::Vactrol v = tuned(kHostRate);
     const float kMaxRiseStep = 2.f * v.coefUp + 1e-6f;
-    aalto2mod::applyAm(carrier, modulation, 1.f, 1.f, v, table().vactrolProcess);
+    aalto2mod::applyAm(carrier, modulation, index, 1.f, v, table().vactrolProcess);
     // The first sample has moved one rise step from the carrier, no further.
     CHECK_NEAR(carrier[0], 1.f - 2.f * v.coefUp, 1e-6);
     // A step would have written the modulated -1 at once.
@@ -700,7 +763,7 @@ TEST(applyAm_ramps_instead_of_stepping)
     for (size_t block = 0; block < 128; ++block) {
         float settled[kBlock];
         fillBlock(settled, 1.f);
-        aalto2mod::applyAm(settled, modulation, 1.f, 1.f, v, table().vactrolProcess);
+        aalto2mod::applyAm(settled, modulation, index, 1.f, v, table().vactrolProcess);
     }
     CHECK(v.y > 0.9999f);
     CHECK(v.y <= 1.f);
@@ -711,7 +774,7 @@ TEST(applyAm_ramps_instead_of_stepping)
     // the crossfade by no more than coefDown of itself, a fifth of what a rise may.
     float release[kBlock];
     fillBlock(release, 1.f);
-    aalto2mod::applyAm(release, modulation, 1.f, 0.f, v, table().vactrolProcess);
+    aalto2mod::applyAm(release, modulation, index, 0.f, v, table().vactrolProcess);
     const float kMaxFallStep = 2.f * v.coefDown + 1e-6f;
     const double beforeSwitch = 1.0 - 2.0 * settledY;
     CHECK_NEAR(release[0], 1.0 - 2.0 * referenceStep(settledY, 0.0, v), 1e-6);
@@ -733,7 +796,7 @@ TEST(applyAm_ramps_instead_of_stepping)
     while (v.y != 0.f && blocks < 20'000) {
         ++blocks;
         fillBlock(fading, 1.f);
-        aalto2mod::applyAm(fading, modulation, 1.f, 0.f, v, table().vactrolProcess);
+        aalto2mod::applyAm(fading, modulation, index, 0.f, v, table().vactrolProcess);
     }
     CHECK_EQ(v.y, 0.f);
     CHECK(blocks > 10'000);
@@ -741,14 +804,93 @@ TEST(applyAm_ramps_instead_of_stepping)
     fillAwkward(fading, mod);
     alignas(16) float before[kBlock];
     std::memcpy(before, fading, sizeof before);
-    aalto2mod::applyAm(fading, mod, 1.f, 0.f, v, table().vactrolProcess);
+    aalto2mod::applyAm(fading, mod, index, 0.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(fading, before, kBlock), kBlock);
+}
+
+TEST(applyAm_follows_the_index_row_sample_by_sample)
+{
+    // carrier 1, mod 0, the route on: the crossfade slides from the carrier toward
+    // silence, as far as r, and r aims at the depth of the index row at each sample.
+    float silence[kBlock];
+    fillBlock(silence, 0.f);
+    float index[kIndexSamples];
+    fillIndex(index, 0.f);
+
+    // The row gives its full depth to the first two host samples and nothing after. Over
+    // the two core samples each of them stands for, the crossfade rises toward the full
+    // depth, four core samples long ...
+    index[0] = index[1] = aalto2mod::kIndexFullScale;
+    aalto2mod::Vactrol v = tuned(kHostRate);
+    float carrier[kBlock];
+    fillBlock(carrier, 1.f);
+    aalto2mod::applyAm(carrier, silence, index, 1.f, v, table().vactrolProcess);
+    for (size_t i = 0; i < 4; ++i) {
+        CHECK_NEAR(carrier[i], 1.0 - referenceR(0.0, 1.0, i + 1, v), 1e-6);
+    }
+    // ... and turns back at the first core sample of the third host sample, one release
+    // step on from where it stood.
+    CHECK(carrier[4] > carrier[3]);
+    CHECK_NEAR(carrier[4], 1.0 - referenceStep(referenceR(0.0, 1.0, 4, v), 0.0, v), 1e-6);
+    // From there the row is at zero, and the crossfade eases back toward the carrier.
+    for (size_t i = 5; i < kBlock; ++i) {
+        CHECK(carrier[i] > carrier[i - 1]);
+    }
+
+    // The row as an envelope leaves it at the start of a note: nothing, then a rise. The
+    // first 16 host samples are at zero and the rest at the full knob. While the row has
+    // no depth the crossfade factor is exactly 0, and a sample is not written at all:
+    // the first 32 core samples keep every bit ...
+    float modulation[kBlock];
+    fillAwkward(carrier, modulation);
+    alignas(16) float before[kBlock];
+    std::memcpy(before, carrier, sizeof before);
+    fillIndex(index, 0.f);
+    for (size_t i = kIndexSamples / 2; i < kIndexSamples; ++i) {
+        index[i] = aalto2mod::kIndexFullScale;
+    }
+    aalto2mod::Vactrol late = tuned(kHostRate);
+    aalto2mod::applyAm(carrier, modulation, index, 1.f, late, table().vactrolProcess);
+    CHECK_EQ(firstDifference(carrier, before, kBlock / 2), kBlock / 2);
+    CHECK(firstDifference(carrier, before, kBlock) < kBlock);
+
+    // A cord can drive the row past the knob's end. The route takes the row as it takes
+    // the knob, no deeper than full: at 20 the crossfade is the one at 11, bit for bit.
+    constexpr float kPast = 20.f / aalto2mod::kIndexFullScale;
+    float atFull[kBlock];
+    float pastFull[kBlock];
+    fillBlock(atFull, 0.5f);
+    fillBlock(pastFull, 0.5f);
+    aalto2mod::Vactrol full = tuned(kHostRate);
+    aalto2mod::Vactrol past = tuned(kHostRate);
+    fillIndex(index, 1.f);
+    aalto2mod::applyAm(atFull, silence, index, 1.f, full, table().vactrolProcess);
+    fillIndex(index, kPast);
+    aalto2mod::applyAm(pastFull, silence, index, 1.f, past, table().vactrolProcess);
+    CHECK_EQ(std::memcmp(atFull, pastFull, sizeof atFull), 0);
+    CHECK_EQ(std::memcmp(&full, &past, sizeof full), 0);
+
+    // A row the route can make nothing of, below the knob or not a number: no depth at
+    // any sample, nothing written even by multiplying by 1, and nothing to fade.
+    for (
+        float dead :
+        {-1.f, -std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}
+    ) {
+        fillAwkward(carrier, modulation);
+        std::memcpy(before, carrier, sizeof before);
+        fillIndex(index, dead);
+        aalto2mod::Vactrol dry = tuned(kHostRate);
+        aalto2mod::applyAm(carrier, modulation, index, 1.f, dry, table().vactrolProcess);
+        CHECK_EQ(firstDifference(carrier, before, kBlock), kBlock);
+        CHECK_EQ(dry.y, 0.f);
+    }
 }
 
 TEST(applyAm_at_zero_depth_leaves_the_carrier_bit_identical)
 {
-    // On, but with the index knob at zero: there is nothing to modulate. The modulator
-    // holds infinities and NaNs, which any write would spread into the carrier.
+    // On, but with the index row at zero, the knob at zero and nothing patched: there is
+    // nothing to modulate. The modulator holds infinities and NaNs, which any write
+    // would spread into the carrier.
     alignas(16) float carrier[kBlock];
     alignas(16) float before[kBlock];
     alignas(16) float mod[kBlock];
@@ -757,13 +899,15 @@ TEST(applyAm_at_zero_depth_leaves_the_carrier_bit_identical)
 
     const float depth = aalto2mod::depthFromIndex(0.f);
     CHECK_EQ(depth, 0.f);
+    float index[kIndexSamples];
+    fillIndex(index, depth);
     aalto2mod::Vactrol v = tuned(kHostRate);
-    aalto2mod::applyAm(carrier, mod, depth, 1.f, v, table().vactrolProcess);
+    aalto2mod::applyAm(carrier, mod, index, 1.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(carrier, before, kBlock), kBlock);
     CHECK_EQ(v.y, 0.f);
 
     // The second block of the invocation, same.
-    aalto2mod::applyAm(carrier, mod, depth, 1.f, v, table().vactrolProcess);
+    aalto2mod::applyAm(carrier, mod, index, 1.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(carrier, before, kBlock), kBlock);
     CHECK_EQ(v.y, 0.f);
 }
@@ -781,16 +925,19 @@ TEST(applyTimbreMod_leaves_the_buffer_untouched_when_off)
     alignas(16) float mod[kBlock];
     fillAwkward(timbre, mod);
     std::memcpy(before, timbre, sizeof before);
+    float index[kIndexSamples];
+    fillIndex(index, 1.f);
 
     aalto2mod::Vactrol v = tuned(kHostRate); // fresh
-    aalto2mod::applyTimbreMod(timbre, mod, 1.f, 0.f, v, table().vactrolProcess);
+    aalto2mod::applyTimbreMod(timbre, mod, index, 0.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(timbre, before, kBlock), kBlock);
     // A route that is off has nothing to fade back from.
     CHECK_EQ(v.y, 0.f);
 
     // The second block of the invocation, and with nothing to modulate either: every
     // bit as it was, again.
-    aalto2mod::applyTimbreMod(timbre, mod, 0.f, 0.f, v, table().vactrolProcess);
+    fillIndex(index, 0.f);
+    aalto2mod::applyTimbreMod(timbre, mod, index, 0.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(timbre, before, kBlock), kBlock);
     CHECK_EQ(v.y, 0.f);
 }
@@ -809,12 +956,14 @@ TEST(applyTimbreMod_sweeps_the_whole_range_at_full_depth)
     const auto sweep = [&](float modValue, float depth, float (&first)[kBlock],
                            float (&last)[kBlock]) {
         aalto2mod::Vactrol v = tuned(kHostRate);
+        float index[kIndexSamples];
+        fillIndex(index, depth);
         for (size_t block = 0; block < 128; ++block) {
             float timbre[kBlock];
             fillBlock(timbre, 0.5f);
             float mod[kBlock];
             fillBlock(mod, modValue);
-            aalto2mod::applyTimbreMod(timbre, mod, depth, 1.f, v, table().vactrolProcess);
+            aalto2mod::applyTimbreMod(timbre, mod, index, 1.f, v, table().vactrolProcess);
             if (block == 0) {
                 std::memcpy(first, timbre, sizeof first);
             }
@@ -887,9 +1036,11 @@ TEST(applyTimbreMod_ramps_instead_of_stepping)
     float mod[kBlock];
     fillBlock(mod, 1.f);
     aalto2mod::Vactrol v = tuned(kHostRate);
+    float index[kIndexSamples];
+    fillIndex(index, 1.f);
     float timbre[kBlock];
     fillBlock(timbre, 0.f);
-    aalto2mod::applyTimbreMod(timbre, mod, 1.f, 1.f, v, table().vactrolProcess);
+    aalto2mod::applyTimbreMod(timbre, mod, index, 1.f, v, table().vactrolProcess);
     // The first sample has moved one rise step, no further.
     CHECK_NEAR(timbre[0], v.coefUp, 1e-6);
     // A step would have written the end of the swing at once.
@@ -908,7 +1059,7 @@ TEST(applyTimbreMod_ramps_instead_of_stepping)
     for (size_t block = 0; block < 128; ++block) {
         float settled[kBlock];
         fillBlock(settled, 0.f);
-        aalto2mod::applyTimbreMod(settled, mod, 1.f, 1.f, v, table().vactrolProcess);
+        aalto2mod::applyTimbreMod(settled, mod, index, 1.f, v, table().vactrolProcess);
     }
     CHECK(v.y > 0.9999f);
     CHECK(v.y <= 1.f);
@@ -918,7 +1069,7 @@ TEST(applyTimbreMod_ramps_instead_of_stepping)
     // release step on from there, back toward the knob.
     float release[kBlock];
     fillBlock(release, 0.f);
-    aalto2mod::applyTimbreMod(release, mod, 1.f, 0.f, v, table().vactrolProcess);
+    aalto2mod::applyTimbreMod(release, mod, index, 0.f, v, table().vactrolProcess);
     const float kMaxFallStep = v.coefDown + 1e-6f;
     const double beforeSwitch = settledY;
     CHECK_NEAR(release[0], referenceStep(settledY, 0.0, v), 1e-6);
@@ -938,7 +1089,7 @@ TEST(applyTimbreMod_ramps_instead_of_stepping)
     while (v.y != 0.f && blocks < 20'000) {
         ++blocks;
         fillBlock(fading, 0.f);
-        aalto2mod::applyTimbreMod(fading, mod, 1.f, 0.f, v, table().vactrolProcess);
+        aalto2mod::applyTimbreMod(fading, mod, index, 0.f, v, table().vactrolProcess);
     }
     CHECK_EQ(v.y, 0.f);
     CHECK(blocks > 10'000);
@@ -946,8 +1097,86 @@ TEST(applyTimbreMod_ramps_instead_of_stepping)
     fillAwkward(fading, poison);
     alignas(16) float before[kBlock];
     std::memcpy(before, fading, sizeof before);
-    aalto2mod::applyTimbreMod(fading, poison, 1.f, 0.f, v, table().vactrolProcess);
+    aalto2mod::applyTimbreMod(fading, poison, index, 0.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(fading, before, kBlock), kBlock);
+}
+
+TEST(applyTimbreMod_follows_the_index_row_sample_by_sample)
+{
+    // timbre 0, mod +1, the route on: the fold amount slides up from the bottom of the
+    // range as far as r, and r aims at the depth of the index row at each sample.
+    float modulation[kBlock];
+    fillBlock(modulation, 1.f);
+    float index[kIndexSamples];
+    fillIndex(index, 0.f);
+
+    // The row gives its full depth to the first two host samples and nothing after. Over
+    // the two core samples each of them stands for, the sweep rises toward the full
+    // depth, four core samples long ...
+    index[0] = index[1] = aalto2mod::kIndexFullScale;
+    aalto2mod::Vactrol v = tuned(kHostRate);
+    float timbre[kBlock];
+    fillBlock(timbre, 0.f);
+    aalto2mod::applyTimbreMod(timbre, modulation, index, 1.f, v, table().vactrolProcess);
+    for (size_t i = 0; i < 4; ++i) {
+        CHECK_NEAR(timbre[i], referenceR(0.0, 1.0, i + 1, v), 1e-6);
+    }
+    // ... and turns back at the first core sample of the third host sample, one release
+    // step on from where it stood.
+    CHECK(timbre[4] < timbre[3]);
+    CHECK_NEAR(timbre[4], referenceStep(referenceR(0.0, 1.0, 4, v), 0.0, v), 1e-6);
+    // From there the row is at zero, and the sweep eases back toward the knob.
+    for (size_t i = 5; i < kBlock; ++i) {
+        CHECK(timbre[i] < timbre[i - 1]);
+    }
+
+    // The row as an envelope leaves it at the start of a note: nothing, then a rise. The
+    // first 16 host samples are at zero and the rest at the full knob. While the row has
+    // no depth the sweep factor is exactly 0, and a sample is not written at all, not
+    // even by adding nothing: the first 32 core samples keep every bit ...
+    float mod[kBlock];
+    fillAwkward(timbre, mod);
+    alignas(16) float before[kBlock];
+    std::memcpy(before, timbre, sizeof before);
+    fillIndex(index, 0.f);
+    for (size_t i = kIndexSamples / 2; i < kIndexSamples; ++i) {
+        index[i] = aalto2mod::kIndexFullScale;
+    }
+    aalto2mod::Vactrol late = tuned(kHostRate);
+    aalto2mod::applyTimbreMod(timbre, mod, index, 1.f, late, table().vactrolProcess);
+    CHECK_EQ(firstDifference(timbre, before, kBlock / 2), kBlock / 2);
+    CHECK(firstDifference(timbre, before, kBlock) < kBlock);
+
+    // A cord can drive the row past the knob's end. The route takes the row as it takes
+    // the knob, no deeper than full: at 20 the sweep is the one at 11, bit for bit.
+    constexpr float kPast = 20.f / aalto2mod::kIndexFullScale;
+    float atFull[kBlock];
+    float pastFull[kBlock];
+    fillBlock(atFull, 0.5f);
+    fillBlock(pastFull, 0.5f);
+    aalto2mod::Vactrol full = tuned(kHostRate);
+    aalto2mod::Vactrol past = tuned(kHostRate);
+    fillIndex(index, 1.f);
+    aalto2mod::applyTimbreMod(atFull, modulation, index, 1.f, full, table().vactrolProcess);
+    fillIndex(index, kPast);
+    aalto2mod::applyTimbreMod(pastFull, modulation, index, 1.f, past, table().vactrolProcess);
+    CHECK_EQ(std::memcmp(atFull, pastFull, sizeof atFull), 0);
+    CHECK_EQ(std::memcmp(&full, &past, sizeof full), 0);
+
+    // A row the route can make nothing of, below the knob or not a number: no depth at
+    // any sample, nothing written that the clamp would show, and nothing to fade.
+    for (
+        float dead :
+        {-1.f, -std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}
+    ) {
+        fillAwkward(timbre, mod);
+        std::memcpy(before, timbre, sizeof before);
+        fillIndex(index, dead);
+        aalto2mod::Vactrol dry = tuned(kHostRate);
+        aalto2mod::applyTimbreMod(timbre, mod, index, 1.f, dry, table().vactrolProcess);
+        CHECK_EQ(firstDifference(timbre, before, kBlock), kBlock);
+        CHECK_EQ(dry.y, 0.f);
+    }
 }
 
 TEST(applyTimbreMod_is_finite_at_extremes)
@@ -957,6 +1186,8 @@ TEST(applyTimbreMod_is_finite_at_extremes)
     // infinities; the full knob.
     const float kInf = std::numeric_limits<float>::infinity();
     const float kNaN = std::numeric_limits<float>::quiet_NaN();
+    float index[kIndexSamples];
+    fillIndex(index, 1.f);
     for (float t : {0.f, 1e-30f, 5.f, -1.f}) {
         for (float modValue : {-1.f, 1.f, kNaN, kInf, -kInf}) {
             aalto2mod::Vactrol v = tuned(kHostRate);
@@ -968,7 +1199,7 @@ TEST(applyTimbreMod_is_finite_at_extremes)
             // the formula makes of the two inputs.
             float first[kBlock];
             fillBlock(first, t);
-            aalto2mod::applyTimbreMod(first, mod, 1.f, 1.f, v, table().vactrolProcess);
+            aalto2mod::applyTimbreMod(first, mod, index, 1.f, v, table().vactrolProcess);
             for (size_t i = 0; i < kBlock; ++i) {
                 CHECK(std::isfinite(first[i]));
                 CHECK(first[i] >= 0.f);
@@ -982,12 +1213,12 @@ TEST(applyTimbreMod_is_finite_at_extremes)
             for (size_t block = 1; block < 127; ++block) {
                 float settled[kBlock];
                 fillBlock(settled, t);
-                aalto2mod::applyTimbreMod(settled, mod, 1.f, 1.f, v, table().vactrolProcess);
+                aalto2mod::applyTimbreMod(settled, mod, index, 1.f, v, table().vactrolProcess);
             }
             const double y = v.y;
             float last[kBlock];
             fillBlock(last, t);
-            aalto2mod::applyTimbreMod(last, mod, 1.f, 1.f, v, table().vactrolProcess);
+            aalto2mod::applyTimbreMod(last, mod, index, 1.f, v, table().vactrolProcess);
             for (size_t i = 0; i < kBlock; ++i) {
                 CHECK(std::isfinite(last[i]));
                 CHECK(last[i] >= 0.f);
@@ -1010,15 +1241,16 @@ TEST(applyTimbreMod_is_finite_at_extremes)
     float mod[kBlock];
     fillBlock(mod, kNaN);
     aalto2mod::Vactrol v = tuned(kHostRate);
-    aalto2mod::applyTimbreMod(timbre, mod, 1.f, 1.f, v, table().vactrolProcess);
+    aalto2mod::applyTimbreMod(timbre, mod, index, 1.f, v, table().vactrolProcess);
     static const float kZeros[kBlock] = {};
     CHECK_EQ(firstDifference(timbre, kZeros, kBlock), kBlock);
 }
 
 TEST(applyTimbreMod_at_zero_depth_leaves_the_buffer_bit_identical)
 {
-    // On, but with the index knob at zero: there is nothing to modulate. The modulator
-    // holds infinities and NaNs, which any write would turn into 0 and 1.
+    // On, but with the index row at zero, the knob at zero and nothing patched: there is
+    // nothing to modulate. The modulator holds infinities and NaNs, which any write
+    // would turn into 0 and 1.
     alignas(16) float timbre[kBlock];
     alignas(16) float before[kBlock];
     alignas(16) float mod[kBlock];
@@ -1027,13 +1259,15 @@ TEST(applyTimbreMod_at_zero_depth_leaves_the_buffer_bit_identical)
 
     const float depth = aalto2mod::depthFromIndex(0.f);
     CHECK_EQ(depth, 0.f);
+    float index[kIndexSamples];
+    fillIndex(index, depth);
     aalto2mod::Vactrol v = tuned(kHostRate);
-    aalto2mod::applyTimbreMod(timbre, mod, depth, 1.f, v, table().vactrolProcess);
+    aalto2mod::applyTimbreMod(timbre, mod, index, 1.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(timbre, before, kBlock), kBlock);
     CHECK_EQ(v.y, 0.f);
 
     // The second block of the invocation, same.
-    aalto2mod::applyTimbreMod(timbre, mod, depth, 1.f, v, table().vactrolProcess);
+    aalto2mod::applyTimbreMod(timbre, mod, index, 1.f, v, table().vactrolProcess);
     CHECK_EQ(firstDifference(timbre, before, kBlock), kBlock);
     CHECK_EQ(v.y, 0.f);
 }

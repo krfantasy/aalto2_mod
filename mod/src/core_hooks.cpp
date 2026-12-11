@@ -10,11 +10,20 @@
 //
 // All three hooks find their oscillator's entry with lookupState, and never claim one.
 // The voice hook of the same oscillator invocation claimed or refreshed the entry a
-// moment before, tuned its vactrols for the plugin's sample rate, and it is the only
-// hook that writes the table or reads the clock. An
-// oscillator without an entry, which only the all-fresh overflow of the table can
-// bring about (osc_state.hpp), makes a hook return at once: nothing is written to its
-// buffer or to its voice.
+// moment before, tuned its vactrols for the plugin's sample rate, and kept in it the
+// index row of the block as the plugin laid it out. It is the only hook that writes the
+// table or reads the clock. An oscillator without an entry, which only the all-fresh
+// overflow of the table can bring about (osc_state.hpp), makes a hook return at once:
+// nothing is written to its buffer or to its voice.
+//
+// The depth of both routes is the mod index as the patch leaves it: the entry's index
+// row, the knob and whatever is patched into the knob, in the real units the oscillator
+// is given. Each core call draws on half of the row, the first of an invocation over the
+// first half and the second over the second, and the vactrol of a route aims at the
+// row's depth sample by sample. So an envelope or an LFO patched into the mod index
+// drives the routes as it drives the FM, with the knob itself at zero or anywhere else.
+// The routes take the row no deeper than the full knob, as the oscillator takes it for
+// its FM, and a row at or below zero leaves them nothing to do.
 //
 // The after-core hook body. aalto2mod_stub_after_core calls it after each processCore
 // call of AaltoOscillator::operator() returns — two per oscillator invocation — with
@@ -26,11 +35,11 @@
 // Two things happen here, in this order. The probe dump, when the probe is on: first,
 // so that it shows the carrier as the core wrote it. Then the AM route: with the
 // oscillator's AM toggle on, the carrier is crossfaded in place toward the carrier
-// times the modulator, as deep as the mod index knob stands (applyAm in dsp.cpp). The
-// crossfade factor is the y of the oscillator's own vactrol, the plugin's ml::Vactrol
-// that smooths its oscillator's mod signals, stepped once per core sample: it rises in
-// a fraction of a millisecond and falls with the plugin vactrol's release, and every
-// oscillator of every instance fades on its own.
+// times the modulator (applyAm in dsp.cpp). The crossfade factor is the y of the
+// oscillator's own vactrol, the plugin's ml::Vactrol that smooths its oscillator's
+// mod signals, stepped once per core sample: it rises in a fraction of a millisecond and
+// falls with the plugin vactrol's release, and every oscillator of every instance fades
+// on its own.
 //
 // With AM off, the default, and no crossfade left to fade out, nothing is written:
 // the call finds the entry, reads its three values and returns.
@@ -42,16 +51,17 @@
 // modulator that loop has just written, and the oscillator itself: x21 at the site.
 //
 // With the oscillator's timbre toggle on, the modulator is added to that buffer in
-// place, around the knob's position and as deep as the mod index knob stands
+// place, around the knob's position and as deep as the index row stands at each sample
 // (applyTimbreMod in dsp.cpp), so the carrier's fold amount moves with the modulator.
 // The sweep's factor lives in the oscillator's own vactrol, like the AM crossfade, and
-// every oscillator sweeps on its own. The core
-// reads the buffer only after the site, and the resampler draws it anew for every
-// call, so the edit reaches the core and nothing else.
+// every oscillator sweeps on its own. The core reads the buffer only after the site,
+// and the resampler draws it anew for every call, so the edit reaches the core and
+// nothing else.
 //
 // Each call also folds its block, as it stands then, into the entry's timbre meter:
 // the display of the timbre route is drawn from what the core was handed, not from the
-// knob's row.
+// knob's row. What the route swept follows the index row, so an envelope patched into
+// the mod index moves the dial as it moves the pitch dial under FM.
 //
 // With timbre off, the default, and no sweep left to fade out, nothing is written:
 // the core consumes the buffer exactly as the resampler drew it.
@@ -106,6 +116,27 @@ void foldTimbreMeter(OscState& st, const float* timbre)
     st.tmMeterValid = true;
 }
 
+// The half of the entry's index row that the core call number `call` of an invocation
+// draws on, and `call` moved on to the next: two core calls to an invocation, the first
+// over the first half of the row and the second over the second, and the voice hook
+// starts the count over at every invocation. A route keeps its own count, since the
+// hooks may be installed one without the other.
+const float* nextIndexHalf(const OscState& st, uint8_t& call)
+{
+    const float* const index = st.indexRow + call * kHostSamplesPerCoreCall;
+    call = static_cast<uint8_t>((call + 1) % kCoreCallsPerVoiceBlock);
+    return index;
+}
+
+// Whether a route runs: while its toggle is on with something in this half of the index
+// row to modulate at, and for as long as its crossfade is still fading back to dry:
+// after the toggle went off, or the row came down to zero. Any other time it would
+// leave its buffer as it is, so it does.
+bool routeRuns(bool enabled, const float* index, float crossfade)
+{
+    return (enabled && indexRowHasDepth(index)) || crossfade != 0.f;
+}
+
 } // namespace
 
 void afterCore(
@@ -123,15 +154,11 @@ void afterCore(
     }
 
     const bool enabled = st->am >= 0.5f;
-    const float depth = depthFromIndex(st->index);
-    // The route runs while it is on with a depth to modulate at, and for as long as its
-    // crossfade is still fading back to dry: after the toggle went off, or the knob came
-    // down to zero. Any other time it would leave the carrier as it is, so it does.
-    const bool running = (enabled && depth > 0.f) || st->amVactrol.y != 0.f;
-    if (!running) {
+    const float* const index = nextIndexHalf(*st, st->amCall);
+    if (!routeRuns(enabled, index, st->amVactrol.y)) {
         return;
     }
-    applyAm(carrier, mod, depth, enabled ? 1.f : 0.f, st->amVactrol, api.vactrolProcess);
+    applyAm(carrier, mod, index, enabled ? 1.f : 0.f, st->amVactrol, api.vactrolProcess);
 }
 
 void timbreMod(float* timbreArg, const float* mod, const void* osc, const ml::Api& api)
@@ -141,15 +168,11 @@ void timbreMod(float* timbreArg, const float* mod, const void* osc, const ml::Ap
         return;
     }
     const bool enabled = st->timbreMod >= 0.5f;
-    const float depth = depthFromIndex(st->index);
-    // The route runs while it is on with a depth to modulate at, and for as long as its
-    // sweep is still fading back to the knob: after the toggle went off, or the knob came
-    // down to zero. Any other time it would leave the timbre as it is, so it does.
-    const bool running = (enabled && depth > 0.f) || st->tmVactrol.y != 0.f;
-    if (!running) {
+    const float* const index = nextIndexHalf(*st, st->tmCall);
+    if (!routeRuns(enabled, index, st->tmVactrol.y)) {
         return;
     }
-    applyTimbreMod(timbreArg, mod, depth, enabled ? 1.f : 0.f, st->tmVactrol, api.vactrolProcess);
+    applyTimbreMod(timbreArg, mod, index, enabled ? 1.f : 0.f, st->tmVactrol, api.vactrolProcess);
     // The core is about to read this buffer. What it holds now is the fold amount as the
     // route modulated it, and that is what the timbre dial is shown.
     foldTimbreMeter(*st, timbreArg);

@@ -65,7 +65,9 @@ oscillator called with a copy of its input block in which the index row is zero
 (`gatedInput` in `mod/src/osc_state.cpp`). (Corrected on 2026-12-08: this table listed
 that site as a sixth hook. The same day the gate stopped zeroing the index row in the
 plugin's own block, which it had done until then: "The modulation meter" below says
-why.) The timbre-meter site was added the same day: it stands after the oscillator
+why.) The voice hook also keeps the plugin's own index row in the oscillator's entry,
+which the AM and timbre routes take their depth from: "The patcher" below. The
+timbre-meter site was added the same day: it stands after the oscillator
 stage of `processVoice`, and "The modulation display" below says what it is for. The
 move-list site was added on 2026-12-10.
 
@@ -162,6 +164,8 @@ Calling convention, as it matters for the mod:
   `0x84c8` and at `0x84ec`, and the `bl` that calls is at `0x84d0` and at `0x84f0`.
 - `AaltoSynth + 0xf8` is its real-value tree, the one `processVoice` reads: `processVoice`
   passes `x22 + 0xf8` as the first argument at eleven places, the first `0x22748`.
+- `AaltoSynth + 0x27c28` holds the patcher's matrix, the 128 bytes `processBlock` copies
+  there from the state's `patcher_matrix` ("The patcher").
 - Voice k is at `synth + k × 0x4660` (`mov w9, #0x4660` at `0x22248`, `smaddl x20, w1, x9, x0`
   at `0x22250`). The oscillator is at `voice + 0x4b0`: `x19 = voice + 0x350` (`0x2227c`),
   then `x19 + 0x160` is the oscillator.
@@ -470,6 +474,72 @@ view at `+ 0x6e8`; the vector is at the layer's `+ 0x5f0`, so at `view + 0xcd8`.
 The constants are in `mod/src/aalto_build.hpp` ("The popups' list of parameters"), and
 what the hook does with them is in `mod/src/move_list.hpp`.
 
+## The patcher
+
+What the mod index holds when something is patched into it: how a cord reaches the
+oscillator's input rows. Read on the thin slice and measured in the harness on
+2026-12-12, on the pristine plugin. The AM and timbre routes take their depth from that
+row ("The modulation display").
+
+**The matrix.** The cords are the synthesizer's `patcher_matrix`, a blob of 512 bytes in
+the saved state. `AaltoSynth::processBlock` checks that the value is a blob (`cmp w0,
+#0x3` at `0x1e4fc`) of at least 0x200 bytes (`cmp w0, #0x200` at `0x1e50c`), and copies
+its first 128 bytes into the synthesizer at `+ 0x27c28` with sixteen loads and stores of
+8 bytes (`0x1e51c`–`0x1e598`): `x25 = x19 + 0x27bfc` and the first store at `[x25,
+#0x2c]`. `processVoice` reads them there as 16 rows of 64 bits: a row is a patcher
+source, a bit an inlet, and a cord from source `s` to inlet `d` is bit `64 · s + d` of
+the matrix, little-endian in its 8-byte row. The loop at `0x234e8` is one inlet's test:
+it walks the rows at a stride of 8 bytes (`add x8, x8, #0x8` at `0x234d8`, `cmp x8,
+#0x80` at `0x234e0`), reads the first byte of each (`ldrb w11, [x9, x8]`) and skips the
+row when bit 0 is clear (`tbz w11, #0`).
+
+- Setting bit `64 · 15 + 25` in a saved state is a cord from source 15 to inlet 25: with
+  it, the index row rises with envelope 2 from 0 to 20.0, and with bit `64 · 14 + 25`
+  it rises with envelope 1. So source 15 is envelope 2's output and source 14 envelope
+  1's. `tools/harness_cli.py`'s `state_with_cords` sets the bits that way.
+- The default state holds four cords: source 0 to inlet 27, source 1 to inlets 6 and 14,
+  and source 14 to inlet 30.
+- Inlet 25 is the mod index. `kPatcherAmountParams` at `0x459000`, in
+  `__DATA_CONST,__const`, maps an inlet to the parameter that holds the amount of a cord
+  into it: 45 entries of 16 bytes, an inlet and the name of its `…_p` parameter. Inlets
+  22 to 29 are `osc/noise_p`, `osc/ratio_p`, `osc/offset_p`, `osc/index_p`,
+  `osc/timbre_p`, `osc/pitch_exp_p`, `osc/pitch_lin_p` and `osc/waveshape_p`; inlet 27 is
+  the pitch and inlet 30 `gate/level_p`. Inlets 0, 6 and 14 have no entry.
+
+**The cord's amount.** Measured under the debugger as in "The modulation meter", the
+pairs of voice 0 read block by block with the synthesizer's byte at `+ 0x1fc` set to 1:
+a cord from envelope 2 (attack, decay 0.02, sustain 1, level 1) to the mod index, the
+pairs read at 267 ms where the envelope stands at its full level.
+
+| Index knob | Amount, normalized | Index row |
+|---|---|---|
+| 0 | 0, 0.25, 0.4, 0.5 | 0.0 |
+| 0 | 0.525, 0.55, 0.6, 0.65, 0.7 | 2.0, 4.0, 8.0, 12.0, 16.0 |
+| 0 | 0.75, 1 | 20.0 |
+| 0.5 | 1, 0.75 | 20.0 |
+| 0.5 | 0.6, 0.45, 0.4 | 13.5, 1.5, 0.0 |
+| 1 | 1 | 20.0 |
+
+So the row is the knob plus `(2a − 1) · 40` times the level of the source, `a` the
+amount's norm, held between 0 and 20. The knob's own range is 0 … 11 (`docs/probe-results.md`);
+at the default amount, half, a cord adds nothing; and the row rises with the source as
+the source rises: 0.00065 … 0.01487 in the second block of the note and 20.0 … 20.0 by
+the twentieth.
+
+**What the oscillator makes of it.** The oscillator's FM takes the row no further than
+the full knob. Measured with the probe at 48 kHz and 220 Hz, the row standing at 20:
+`in1`, the pitch increment, reads 0.00458333 and `in7`, the FM depth, 0.0504167, which is
+11 times `in1`, where 20 times would be 0.0916667.
+
+**What the mod makes of it.** Until 2026-12-12 both routes took their depth from the
+knob's stored value, so with the knob at zero and an envelope patched into the mod index
+they never ran: the sound with `timbre` on was the sound with it off, bit for bit, and
+the timbre pair stayed at the knob's 0 … 0 while the plugin's own needle swept. Now the
+voice hook keeps a copy of the plugin's row in the oscillator's entry before the FM gate
+can zero the row of the block the oscillator is called with (`keepIndexRow` in
+`mod/src/osc_state.cpp`), and each route reads its half of that copy, sample by sample,
+in its core hook, no deeper than at 11 (`depthFromIndex` in `mod/src/dsp.cpp`).
+
 ## The modulation meter
 
 Why the FM gate hands the oscillator a copy of its input block instead of writing into
@@ -562,6 +632,18 @@ takes a message of that name and appends its pairs to one ring per voice, and `D
 each pair as an arc on the dial between its least and its greatest, one ring per voice.
 The timbre dial is wired like the pitch dial, so it shows whatever is in its pair.
 
+**Not `VoiceMeter`.** The plugin has a class of that name, and it is not the dial's
+trail: it is the input section's per-voice envelope display. `AaltoSynthView::
+makeInputWidgets` makes one widget of it (`operator new(0x2e8)` at `0x5b810`, the
+constructor `VoiceMeter::VoiceMeter(std::initializer_list<ml::NamedValue>)` at
+`0x5b820` with seven properties, and the add to the widget collection at `0x5b838`).
+Its properties are the widget's name, `input/voices` as its `param`, its `bounds`,
+`signal_name` `input_envs` (`0x43f67b`), `signal_channels` 8, its `color` and
+`indicator`, and `trigger_popup` 0. `VoiceMeter::processPublishedSignal` (`0x14e9c4`)
+takes the last 16 floats of the message's array, at most, and stores them at `+ 0x2a0`
+for `draw` (`0x14eb74`). So there was nothing of it to reuse for the timbre dial: the
+dial's trail is `Dial`'s own, and the mod only feeds it.
+
 **The timbre-meter hook.** The timbre route adds the modulator inside the oscillator, to
 the timbre as the oscillator resampled it, and the pass meters the row as it was before
 that. So the stock pair is the knob's position, and the dial does not move with the
@@ -570,6 +652,11 @@ route. The hook stores the route's own pair over it:
 - The core-timbre hook folds each of its blocks, as it leaves it, into the oscillator's
   entry: the least and the greatest of the 64 samples, widened by each block of the
   invocation (`foldTimbreMeter` in `mod/src/core_hooks.cpp`).
+- What the route sweeps follows the index row as the patch left it ("The patcher"): with
+  the knob at zero and an envelope patched into the mod index the dial moves as the
+  envelope opens, each voice on its own, the way the pitch dial moves under FM. Until
+  2026-12-12 the route took its depth from the knob's stored value alone, and the pair
+  stayed at the knob's 0 … 0.
 - The timbre-meter hook, at `0x2866c`, stores that pair into the voice's timbre meter
   through `x19` (`timbreMeter` in the same file). It does so when a pair is waiting and
   the voice's editor byte is set, as the plugin's pass did for the pair it replaces.
@@ -914,8 +1001,9 @@ Measured the same day under the debugger, with the synthesizer's byte at `+ 0x1f
   | full | 0.5 | 0.0062 … 0.2281, 0.1949 … 0.9425, 0.5759 … 0.9938 |
   | at 0.3, FM on too | 0.4 | 0.2519 … 0.3184, 0.3085 … 0.5328 |
 
-  With timbre off, and with timbre on and the index knob at zero, the pair is the knob's
-  position again, 0.5 … 0.5. The other meters read as in the pristine plugin.
+  With timbre off, and with timbre on and the index knob at zero and nothing patched
+  into it, the pair is the knob's position again, 0.5 … 0.5. The other meters read as in
+  the pristine plugin.
 
 - The sound with the hook and without it: a second dylib built from the same sources with
   the hook's expected word changed, so that it is refused, in a bundle of its own. 73
@@ -1023,6 +1111,48 @@ One thing there is easy to misread. The oscillator is told the host's rate, and
 they are tuned for. They are not: they run over the 64 host samples of the block, once
 per voice block, and only what they output is held for two core samples. The fourth
 table is what tells: 32 steps to a core call, not 64.
+
+Re-checked on 2026-12-12 for the routes' depth, read-only on the thin slice, its SHA-256
+`b8bfe203…9b04` again, and measured in the harness ("The patcher"):
+
+- `AaltoSynth::processBlock` from `0x1e4f0` to `0x1e598`: the two checks and the sixteen
+  copies of the matrix; the loop at `0x234e8` in `processVoice`; and the 45 entries of
+  `kPatcherAmountParams`, with their strings.
+- `AaltoSynthView::makeInputWidgets` around the construction of the `VoiceMeter`, and
+  `VoiceMeter::processPublishedSignal`, instruction by instruction.
+- The index row against the cord's amount, the first table of "The patcher", in the
+  pristine plugin under the debugger; and that a cord from source 14 rises with
+  envelope 1.
+- The fault, before the change, in the setup that showed it: `timbre` on, FM off, both
+  knobs at zero and envelope 2 patched into the mod index at full amount. The render was
+  the one with `timbre` off, bit for bit (`max_abs_diff` 0). The pristine plugin's pitch
+  dial moves in the same patch, its FM always on: its pair read 98.19 … 148.46 Hz at
+  16 ms, 229.14 … 319.61 Hz at 19 ms and 0.48 … 2486.74 Hz at 267 ms.
+- After the change, the same setup in the harness under the debugger, voice 0, the index
+  row and the timbre pair:
+
+  | Block | Time | Index row | Timbre pair |
+  |---|---|---|---|
+  | 1 | 1.33 ms | 0.00000 … 0.00000 | 0.00000 … 0.00000 |
+  | 2 | 2.67 ms | 0.00065 … 0.01487 | 0.00000 … 0.00000 |
+  | 10 | 13.33 ms | 3.97587 … 5.28164 | 0.00000 … 0.17827 |
+  | 12 | 16.00 ms | 7.50789 … 9.45454 | 0.37494 … 0.52310 |
+  | 14 | 18.67 ms | 12.68130 … 15.39228 | 0.11706 … 0.48409 |
+  | 60 | 80.00 ms | 20.00000 … 20.00000 | 0.00000 … 0.98777 |
+  | 200 | 266.67 ms | 20.00000 … 20.00000 | 0.00000 … 0.92533 |
+
+  A pair of 0 … 0 in one block is no fault: `applyTimbreMod` holds the knob plus the
+  modulator's swing between 0 and 1, so with the knob at zero a block in which the
+  modulator stays below zero is 0 throughout. The dial draws the trace of its rings, not
+  one block.
+- `in7` against `in1` with the row standing at 20, with the probe.
+- The suite, before and after the change: the two new harness tests,
+  `AmRouteTests.test_am_route_follows_the_mod_index_as_patched` and
+  `TimbreRouteTests.test_timbre_route_follows_the_mod_index_as_patched`, failed on the
+  build before with `0.0 not greater than …: the route did not follow the envelope
+  patched into the mod index`, and pass after, with the rest unchanged: `PASSED 112
+  FAILED 0` and `Ran 72 tests … OK`. With the voice hook's copy of the row left out, and
+  with the timbre hook reading the other half of it, the new unit tests fail.
 
 ## Hosting facts (Task 4, the offline harness)
 

@@ -7,6 +7,7 @@ Python tests call it: every function fails the test unless the harness exits 0.
 
 import json
 import os
+import struct
 import subprocess
 from pathlib import Path
 
@@ -87,3 +88,47 @@ def stats(wav) -> dict:
 def tone(wav, freq) -> dict:
     """Goertzel amplitude of `freq` over the whole file (`amplitude`)."""
     return json.loads(run("tone", str(wav), "--freq", str(freq)))
+
+
+# ---- The patcher -------------------------------------------------------------------------------
+#
+# The patcher is one property of the plugin's state, `patcher_matrix`. Its record in the
+# bytes a saved state holds is: the byte 'P', the name's length in three bytes, the name,
+# then a word with the value's type in its low nibble and its size in bytes above it, then
+# the value (ml::readValueFromBinary, 0x278158). The value is 512 bytes, of which
+# AaltoSynth::processBlock copies the first 128 into the synthesizer (0x1e4f0-0x1e598)
+# and processVoice tests bit by bit: 16 rows of 64 bits, one row per patcher source and
+# one bit per inlet (the loop at 0x234e8). A cord is one bit, bit number = source * 64 +
+# inlet, little-endian within its byte.
+#
+# Measured in the offline harness on 2026-12-11 and 2026-12-12: source 15 is envelope
+# 2's output, and inlet 25 is the mod index, the cord into it scaled by `osc/index_p`,
+# the amount `kPatcherAmountParams` names for that inlet. The index row is the knob plus
+# (2a - 1) * 40 times the envelope's level, a the amount's norm, held between 0 and 20:
+# with the knob at zero and the envelope at its full level it reads 20.0 at `osc/index_p`
+# 1 and 0.75, 8.0 at 0.6, and 0 at 0.5, the default, and below.
+_PATCHER_MATRIX = b"P\x0e\x00\x00patcher_matrix"
+
+
+def state_with_cords(path, *cords) -> Path:
+    """The plugin's default state with `cords` added to its patcher, at `path`.
+
+    A cord is a `(source, inlet)` pair of patcher numbers. The default state is the one
+    the pristine plugin saves, so nothing else in it is the mod's.
+    """
+    path = Path(path)
+    render(pristine(), path.with_suffix(".wav"), "--seconds", "0.1", "--save-state", str(path))
+    data = bytearray(path.read_bytes())
+    if data.count(_PATCHER_MATRIX) != 1:
+        raise HarnessError(f"{path}: no single patcher_matrix record in the saved state")
+    record = data.find(_PATCHER_MATRIX)
+    word = struct.unpack_from("<I", data, record + len(_PATCHER_MATRIX))[0]
+    size, kind = word >> 4, word & 0xF
+    if kind != 3 or size < 128:
+        raise HarnessError(f"{path}: patcher_matrix is not the 512-byte matrix (type {kind}, {size} bytes)")
+    matrix = record + len(_PATCHER_MATRIX) + 4
+    for source, inlet in cords:
+        bit = source * 64 + inlet
+        data[matrix + (bit >> 3)] |= 1 << (bit & 7)
+    path.write_bytes(data)
+    return path

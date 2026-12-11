@@ -7,6 +7,7 @@
 #include "aalto_build.hpp"
 #include "dsp_facts.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -72,7 +73,8 @@ TEST(refreshOscState_reads_the_four_paths_from_the_store)
     alignas(16) unsigned char synthBytes[aalto2mod::b203::kSynthParamStore + 16] = {};
     const void* const synth = synthBytes;
     const void* const osc = synthBytes + aalto2mod::b203::kSynthParamStore + 8;
-    aalto2mod::OscState st{osc, 0, -1.f, -1.f, -1.f, -1.f, {}, {}, 0.f, 0.f, 0.f, false, {}};
+    aalto2mod::OscState st{osc, 0,   -1.f, -1.f,  -1.f, -1.f, {}, {},
+                           0.f, 0.f, 0.f,  false, {},   0,    0,  {}};
 
     aalto2mod::refreshOscState(api, st, synth);
 
@@ -128,18 +130,26 @@ bool isConstructed(const aalto2mod::Vactrol& v)
            v.coefScale == 0.f && v.level == 0.f && v.two == 0.f && v.y == 0.f;
 }
 
-// Whether every value of the entry is as a new owner starts from it: the knob values
-// and the meter at zero, and the two vactrols as the plugin constructs them.
+// Whether every value of the entry is as a new owner starts from it: the knob values,
+// the index row and the meter at zero, the routes at their first core call, and the
+// two vactrols as the plugin constructs them.
 bool isReset(const OscState& entry)
 {
-    return entry.fm == 0.f && entry.am == 0.f && entry.timbreMod == 0.f && entry.index == 0.f &&
-           isConstructed(entry.amVactrol) && isConstructed(entry.tmVactrol) &&
-           entry.vactrolOneOverRate == 0.f && entry.tmMeterMin == 0.f && entry.tmMeterMax == 0.f &&
-           !entry.tmMeterValid;
+    if (!(entry.fm == 0.f && entry.am == 0.f && entry.timbreMod == 0.f && entry.index == 0.f &&
+          isConstructed(entry.amVactrol) && isConstructed(entry.tmVactrol) &&
+          entry.vactrolOneOverRate == 0.f && entry.tmMeterMin == 0.f && entry.tmMeterMax == 0.f &&
+          !entry.tmMeterValid && entry.amCall == 0 && entry.tmCall == 0)) {
+        return false;
+    }
+    return std::all_of(
+        entry.indexRow, entry.indexRow + aalto2mod::kOscInputRowFloats,
+        [](float sample) { return sample == 0.f; }
+    );
 }
 
 // Gives every value of the entry a number of its own, so that a reset shows on each:
-// every word of the vactrols, and the rate they are said to be tuned for.
+// every word of the vactrols, the rate they are said to be tuned for, every sample of
+// the index row, and the routes' count of the core calls.
 void writeValues(OscState& entry)
 {
     entry.fm = 1.f;
@@ -154,6 +164,11 @@ void writeValues(OscState& entry)
     entry.tmMeterMin = 5.f;
     entry.tmMeterMax = 6.f;
     entry.tmMeterValid = true;
+    for (size_t i = 0; i < aalto2mod::kOscInputRowFloats; ++i) {
+        entry.indexRow[i] = static_cast<float>(i + 1) * 0.125f;
+    }
+    entry.amCall = 1;
+    entry.tmCall = 1;
 }
 
 // Whether the entry still holds what writeValues wrote into it.
@@ -161,12 +176,17 @@ bool keepsValues(const OscState& entry)
 {
     if (!(entry.fm == 1.f && entry.am == 2.f && entry.timbreMod == 3.f && entry.index == 4.f &&
           entry.vactrolOneOverRate == 1.75f && entry.tmMeterMin == 5.f && entry.tmMeterMax == 6.f &&
-          entry.tmMeterValid)) {
+          entry.tmMeterValid && entry.amCall == 1 && entry.tmCall == 1)) {
         return false;
     }
     for (size_t i = 0; i < 8; ++i) {
         if (words(entry.amVactrol)[i] != 0.1f * static_cast<float>(i + 1) ||
             words(entry.tmVactrol)[i] != 0.1f * static_cast<float>(i + 9)) {
+            return false;
+        }
+    }
+    for (size_t i = 0; i < aalto2mod::kOscInputRowFloats; ++i) {
+        if (entry.indexRow[i] != static_cast<float>(i + 1) * 0.125f) {
             return false;
         }
     }
@@ -435,8 +455,9 @@ const int kOsc = 0; // an address for the entry's owner; the gate never looks at
 // Its vactrols are zero, tuned for nothing: the gate never looks at them.
 aalto2mod::OscState stateWithFm(float fm)
 {
-    return aalto2mod::OscState{&kOsc, 0,   fm,  1.f,   1.f, aalto2mod::kIndexFullScale, {}, {},
-                               0.f,   0.f, 0.f, false, {}};
+    return aalto2mod::OscState{&kOsc, 0,  fm,  1.f, 1.f, aalto2mod::kIndexFullScale,
+                               {},    {}, 0.f, 0.f, 0.f, false,
+                               {},    0,  0,   {}};
 }
 
 constexpr float kZeros[kFloatsPerRow] = {}; // +0.0, bit for bit
@@ -471,8 +492,8 @@ TEST(fmGateCloses_only_when_fm_is_off)
         for (float timbreMod : {0.f, 0.5f, 1.f}) {
             for (float index : {0.f, 5.5f, aalto2mod::kIndexFullScale}) {
                 const auto state = [&](float fm) {
-                    return aalto2mod::OscState{&kOsc, 0,   fm,  am,  timbreMod, index, {},
-                                               {},    0.f, 0.f, 0.f, false,     {}};
+                    return aalto2mod::OscState{&kOsc, 0,   fm,  am,    timbreMod, index, {}, {},
+                                               0.f,   0.f, 0.f, false, {},        0,     0,  {}};
                 };
                 CHECK(aalto2mod::fmGateCloses(state(0.f)));
                 CHECK(aalto2mod::fmGateCloses(state(0.49f)));
@@ -615,7 +636,7 @@ TEST(gatedInput_returns_a_copy_the_oscillator_can_load)
     }
 }
 
-// ---- The routes' vactrols --------------------------------------------------------------------
+// ---- The index row the routes take their depth from --------------------------------------------
 
 namespace {
 
@@ -628,6 +649,191 @@ const aalto2mod::ml::Api& api()
 
 // A 48 kHz host, the rate the offline harness runs at by default.
 constexpr float kHostRate = 48000.f;
+
+// The host samples of one core call: half of the index row.
+constexpr size_t kHalfRow = static_cast<size_t>(aalto2mod::kHostSamplesPerCoreCall);
+static_assert(2 * kHalfRow == kFloatsPerRow);
+
+// The entry's index row standing at `index`, real units, from sample to sample: what
+// the voice hook keeps when nothing is patched into the knob. The hook tests set it by
+// hand, as they set the toggle.
+void setIndexRow(aalto2mod::OscState& st, float index)
+{
+    for (float& sample : st.indexRow) {
+        sample = index;
+    }
+}
+
+// The index row of an envelope arriving: rising from zero, past the knob's end, to
+// 20 at its last sample. A reading the knob cannot give, as a cord at its full amount
+// gives (harness_cli.py).
+void fillEnvelope(float* row)
+{
+    for (size_t i = 0; i < kFloatsPerRow; ++i) {
+        row[i] = 40.f * static_cast<float>(i + 1) / static_cast<float>(kFloatsPerRow + 1);
+    }
+}
+
+// Whether the entry's index row is `row`, its kFloatsPerRow floats, bit for bit.
+bool keepsIndexRow(const aalto2mod::OscState& st, const float* row)
+{
+    return firstDifference(st.indexRow, row, kFloatsPerRow) == kFloatsPerRow;
+}
+
+// The least and the greatest sample of a block.
+void extremesOf(const float* block, float& least, float& greatest)
+{
+    least = block[0];
+    greatest = block[0];
+    for (size_t i = 1; i < kFloatsPerRow; ++i) {
+        if (block[i] < least) {
+            least = block[i];
+        }
+        if (block[i] > greatest) {
+            greatest = block[i];
+        }
+    }
+}
+
+// What the fake store reads for the four paths the voice hook asks: osc/fm, osc/am,
+// osc/timbre_mod and osc/index.
+struct Readings {
+    float fm, am, timbreMod, index;
+};
+Readings g_readings{};
+
+float readStore(const void* store, aalto2mod::ml::Path path)
+{
+    g_seenStore = store;
+    const float* const values[4] = {
+        &g_readings.fm, &g_readings.am, &g_readings.timbreMod, &g_readings.index
+    };
+    using aalto2mod::ml::makePath;
+    const aalto2mod::ml::Path paths[4] = {
+        makePath("osc/fm"), makePath("osc/am"), makePath("osc/timbre_mod"), makePath("osc/index")
+    };
+    for (size_t i = 0; i < 4; ++i) {
+        if (path.size == paths[i].size &&
+            std::memcmp(path.elements, paths[i].elements, path.size * sizeof(uint64_t)) == 0) {
+            return *values[i];
+        }
+    }
+    return 0.f;
+}
+
+} // namespace
+
+TEST(keepIndexRow_keeps_the_patched_row_and_starts_the_routes_over)
+{
+    static unsigned char oscStorage[16] = {}; // an address no test before used
+    const void* const osc = oscStorage;
+    aalto2mod::OscState& st = aalto2mod::stateFor(osc);
+    CHECK(isReset(st));
+
+    // The plugin's block as processVoice lays it out, every float its own, and on its
+    // index row the envelope.
+    alignas(16) float rows[kBlockFloats];
+    for (size_t i = 0; i < kBlockFloats; ++i) {
+        rows[i] = patternAt(i);
+    }
+    fillEnvelope(rows + kIndexRow * kFloatsPerRow);
+    alignas(16) float before[kBlockFloats];
+    std::memcpy(before, rows, sizeof before);
+
+    // Both routes are at the second core call of an invocation, as they are after its
+    // first. The row is kept, all of it and only it, and the count starts over.
+    st.amCall = 1;
+    st.tmCall = 1;
+    aalto2mod::keepIndexRow(st, rows);
+    CHECK(keepsIndexRow(st, rows + kIndexRow * kFloatsPerRow));
+    CHECK_EQ(st.amCall, 0);
+    CHECK_EQ(st.tmCall, 0);
+    // Nothing else of the entry was touched, and the plugin's block is its own.
+    CHECK_EQ(st.osc, osc);
+    CHECK_EQ(st.index, 0.f);
+    CHECK_EQ(st.amVactrol.y, 0.f);
+    CHECK_EQ(std::memcmp(rows, before, sizeof rows), 0);
+
+    // Without a block the row is empty: nothing for a route to modulate at.
+    aalto2mod::keepIndexRow(st, nullptr);
+    CHECK(keepsIndexRow(st, kZeros));
+    CHECK_EQ(std::memcmp(rows, before, sizeof rows), 0);
+}
+
+// The patch the timbre dial stood still for: FM off, the mod index knob at zero and an
+// envelope patched into the mod index. The gate hands the oscillator a copy with the
+// index row at zero, and the routes are given the row as the plugin laid it out.
+TEST(the_voice_hook_keeps_the_index_row_for_the_routes_with_the_gate_closed)
+{
+    // What the store reads: osc/fm, osc/am, osc/timbre_mod and osc/index.
+    g_readings = Readings{0.f, 1.f, 1.f, 0.f};
+    aalto2mod::ml::Api fake = api();
+    fake.realFloatValueAtPath = &readStore;
+    // AaltoSynth is only an address. Its ParameterStore sits at kSynthParamStore.
+    alignas(16) unsigned char synthBytes[aalto2mod::b203::kSynthParamStore + 16] = {};
+    // The oscillator, with the rate the plugin stores at +0xe4 when it is given 48 kHz.
+    alignas(
+        16
+    ) static unsigned char oscStorage[aalto2mod::b203::kOscVactrolOneOverRate + sizeof(float)] = {};
+    const void* const osc = oscStorage;
+    const float rate = 1.f / kHostRate;
+    std::memcpy(oscStorage + aalto2mod::b203::kOscVactrolOneOverRate, &rate, sizeof rate);
+
+    // The plugin's block: its index row the envelope, the rest the pattern.
+    alignas(16) float rows[kBlockFloats];
+    for (size_t i = 0; i < kBlockFloats; ++i) {
+        rows[i] = patternAt(i);
+    }
+    fillEnvelope(rows + kIndexRow * kFloatsPerRow);
+
+    const float* const block = aalto2mod::onVoiceOscillator(osc, synthBytes, rows, fake);
+
+    // The gate is closed: the oscillator is handed a gated copy of the block, and the
+    // plugin's own block is as it was laid out ...
+    CHECK(block != rows);
+    CHECK(isGatedCopyOf(block, rows));
+    // ... while the entry keeps the row for the routes, and has the knob values and the
+    // vactrol rates the voice hook reads and tunes.
+    const aalto2mod::OscState* const found = aalto2mod::lookupState(osc);
+    CHECK(found != nullptr);
+    const aalto2mod::OscState& st = *found;
+    CHECK(keepsIndexRow(st, rows + kIndexRow * kFloatsPerRow));
+    CHECK_EQ(st.fm, 0.f);
+    CHECK_EQ(st.am, 1.f);
+    CHECK_EQ(st.timbreMod, 1.f);
+    CHECK_EQ(st.index, 0.f); // the knob itself, at zero
+    CHECK_EQ(st.vactrolOneOverRate, 1.f / (kHostRate * aalto2mod::kCoreCallsPerVoiceBlock));
+
+    // So both routes run in the core calls that follow, over a row the knob says nothing
+    // about. The carrier and the timbre as the core wrote them, and the modulator.
+    alignas(16) float carrier[kFloatsPerRow];
+    alignas(16) float timbre[kFloatsPerRow];
+    alignas(16) float before[kFloatsPerRow];
+    alignas(16) float mod[kFloatsPerRow];
+    for (size_t i = 0; i < kFloatsPerRow; ++i) {
+        carrier[i] = patternAt(i) / 64.f;
+        timbre[i] = patternAt(i) / 64.f;
+        mod[i] = static_cast<float>(i) / 32.f - 1.f;
+    }
+    std::memcpy(before, carrier, sizeof before);
+    aalto2mod::afterCore(carrier, nullptr, mod, nullptr, osc, api());
+    CHECK(firstDifference(carrier, before, kFloatsPerRow) < kFloatsPerRow);
+    std::memcpy(before, timbre, sizeof before);
+    aalto2mod::timbreMod(timbre, mod, osc, api());
+    CHECK(firstDifference(timbre, before, kFloatsPerRow) < kFloatsPerRow);
+    // The timbre route measured what it wrote: the dial has a pair to show.
+    CHECK(st.tmMeterValid);
+
+    // The first core call of that invocation drew on the first half of the row, where
+    // the envelope is still small; the next one draws on the second, where it is past
+    // the knob's end, and each route counts its own core calls.
+    CHECK_EQ(st.amCall, 1);
+    CHECK_EQ(st.tmCall, 1);
+}
+
+// ---- The routes' vactrols --------------------------------------------------------------------
+
+namespace {
 
 // The fake calcCoeffs, counted: tuneVactrols is to call it twice for a rate and never
 // again while the rate is the same.
@@ -765,6 +971,7 @@ TEST(the_routes_of_an_untuned_entry_stay_dry)
     st.am = 1.f;
     st.timbreMod = 1.f;
     st.index = aalto2mod::kIndexFullScale;
+    setIndexRow(st, aalto2mod::kIndexFullScale);
 
     alignas(16) float block[kFloatsPerRow];
     alignas(16) float before[kFloatsPerRow];
@@ -829,12 +1036,13 @@ TEST(afterCore_runs_the_am_route_while_it_is_on_or_fading_out)
     CHECK_EQ(st.osc, osc);
     CHECK_EQ(st.amVactrol.y, 0.f);
 
-    // One core call for the owner, its AM toggle at `am` and its index knob at `index`
-    // (what refreshOscState would have read into the entry), over a fresh copy of the
-    // carrier.
+    // One core call for the owner, its AM toggle at `am` and its index row at `index`,
+    // real units from sample to sample (what the voice hook keeps when nothing is
+    // patched into the knob), over a fresh copy of the carrier.
     const auto call = [&](float am, float index) {
         st.am = am;
         st.index = index;
+        setIndexRow(st, index);
         for (size_t i = 0; i < kFloatsPerRow; ++i) {
             carrier[i] = patternAt(i);
         }
@@ -971,8 +1179,95 @@ TEST(afterCore_leaves_the_carrier_alone_while_the_oscillator_has_no_entry)
     aalto2mod::OscState& st = claimedAndTuned(routed);
     st.am = 1.f;
     st.index = aalto2mod::kIndexFullScale;
+    setIndexRow(st, aalto2mod::kIndexFullScale);
     aalto2mod::afterCore(carrier, nullptr, mod, nullptr, routed, api());
     CHECK(firstDifference(carrier, before, kFloatsPerRow) < kFloatsPerRow);
+}
+
+TEST(afterCore_takes_its_depth_from_the_index_row_and_not_from_the_knob)
+{
+    // The depth is the index row, the mod index as the patch leaves it. The knob's own
+    // value in the entry has no say: with the knob full and the row empty there is
+    // nothing to modulate, and with the knob at zero and the row full the crossfade is
+    // the full one.
+    static unsigned char oscStorage[16] = {}; // an address no test before used
+    const void* const osc = oscStorage;
+    aalto2mod::OscState& st = claimedAndTuned(osc);
+    st.am = 1.f;
+
+    alignas(16) float carrier[kFloatsPerRow];
+    alignas(16) float before[kFloatsPerRow];
+    alignas(16) float mod[kFloatsPerRow];
+    for (size_t i = 0; i < kFloatsPerRow; ++i) {
+        mod[i] = static_cast<float>(i) / 32.f - 1.f;
+    }
+    const auto call = [&](float knob, float row) {
+        st.index = knob;
+        setIndexRow(st, row);
+        for (size_t i = 0; i < kFloatsPerRow; ++i) {
+            carrier[i] = patternAt(i);
+        }
+        std::memcpy(before, carrier, sizeof before);
+        aalto2mod::afterCore(carrier, nullptr, mod, nullptr, osc, api());
+    };
+
+    // The knob full, the row at zero: the carrier as the core wrote it.
+    call(aalto2mod::kIndexFullScale, 0.f);
+    CHECK_EQ(firstDifference(carrier, before, kFloatsPerRow), kFloatsPerRow);
+    CHECK_EQ(st.amVactrol.y, 0.f);
+    // The knob at zero, the row full: the crossfade rises from zero toward its full size.
+    call(0.f, aalto2mod::kIndexFullScale);
+    CHECK(firstDifference(carrier, before, kFloatsPerRow) < kFloatsPerRow);
+    CHECK(st.amVactrol.y > 0.f);
+    CHECK(st.amVactrol.y < 1.f);
+}
+
+TEST(afterCore_takes_its_depth_from_the_index_row_half_by_half)
+{
+    // An invocation is two core calls, the first over the first half of the entry's
+    // index row and the second over the second. FM is off and the knob at zero: the
+    // row is an envelope that has only reached the second half.
+    static unsigned char oscStorage[16] = {}; // an address no test before used
+    const void* const osc = oscStorage;
+    aalto2mod::OscState& st = claimedAndTuned(osc);
+    st.fm = 0.f;
+    st.index = 0.f;
+    st.am = 1.f;
+    setIndexRow(st, 0.f);
+    for (size_t i = kHalfRow; i < kFloatsPerRow; ++i) {
+        st.indexRow[i] = aalto2mod::kIndexFullScale;
+    }
+
+    alignas(16) float carrier[kFloatsPerRow];
+    alignas(16) float before[kFloatsPerRow];
+    alignas(16) float mod[kFloatsPerRow];
+    for (size_t i = 0; i < kFloatsPerRow; ++i) {
+        mod[i] = static_cast<float>(i) / 32.f - 1.f;
+    }
+    const auto call = [&] {
+        for (size_t i = 0; i < kFloatsPerRow; ++i) {
+            carrier[i] = patternAt(i);
+        }
+        std::memcpy(before, carrier, sizeof before);
+        aalto2mod::afterCore(carrier, nullptr, mod, nullptr, osc, api());
+    };
+
+    // The first core call: its half of the row is at zero, and the carrier is untouched.
+    CHECK_EQ(st.amCall, 0);
+    call();
+    CHECK_EQ(firstDifference(carrier, before, kFloatsPerRow), kFloatsPerRow);
+    CHECK_EQ(st.amVactrol.y, 0.f);
+    // The second: its half is at the full knob, and the crossfade starts rising.
+    call();
+    CHECK(firstDifference(carrier, before, kFloatsPerRow) < kFloatsPerRow);
+    const float y = st.amVactrol.y;
+    CHECK(y > 0.f);
+    // The invocation is over, and the voice hook starts the count over: the next first
+    // core call is over the empty half again, and what is left of the crossfade fades.
+    CHECK_EQ(st.amCall, 0);
+    aalto2mod::keepIndexRow(st, nullptr); // the next invocation's block, its row at zero
+    call();
+    CHECK(st.amVactrol.y < y);
 }
 
 // ---- The core-timbre hook --------------------------------------------------------
@@ -1016,13 +1311,15 @@ TEST(timbreMod_runs_the_route_while_it_is_on_or_fading_out)
     // ... and the AM route's crossfade is not the timbre route's to move.
     st.amVactrol.y = 0.5f;
 
-    // One core call for the owner, its timbre toggle at `toggle` and its index knob at
-    // `index` (what refreshOscState would have read into the entry), over a fresh copy
-    // of the timbre buffer: clampedAt's, where every write shows, or the knob at 0.5,
-    // where the swing never reaches the clamp.
+    // One core call for the owner, its timbre toggle at `toggle` and its index row at
+    // `index`, real units from sample to sample (what the voice hook keeps when nothing
+    // is patched into the knob), over a fresh copy of the timbre buffer: clampedAt's,
+    // where every write shows, or the knob at 0.5, where the swing never reaches the
+    // clamp.
     const auto call = [&](float toggle, float index, bool clampable) {
         st.timbreMod = toggle;
         st.index = index;
+        setIndexRow(st, index);
         for (size_t i = 0; i < kFloatsPerRow; ++i) {
             timbre[i] = clampable ? clampedAt(i) : 0.5f;
         }
@@ -1162,8 +1459,121 @@ TEST(timbreMod_leaves_the_timbre_alone_while_the_oscillator_has_no_entry)
     aalto2mod::OscState& st = claimedAndTuned(routed);
     st.timbreMod = 1.f;
     st.index = aalto2mod::kIndexFullScale;
+    setIndexRow(st, aalto2mod::kIndexFullScale);
     aalto2mod::timbreMod(timbre, mod, routed, api());
     CHECK(firstDifference(timbre, before, kFloatsPerRow) < kFloatsPerRow);
+}
+
+TEST(timbreMod_takes_its_depth_from_the_index_row_and_not_from_the_knob)
+{
+    // As for the after-core hook: the depth is the index row, the mod index as the
+    // patch leaves it, and the knob's own value in the entry has no say.
+    static unsigned char oscStorage[16] = {}; // an address no test before used
+    const void* const osc = oscStorage;
+    aalto2mod::OscState& st = claimedAndTuned(osc);
+    st.timbreMod = 1.f;
+
+    alignas(16) float timbre[kFloatsPerRow];
+    alignas(16) float before[kFloatsPerRow];
+    alignas(16) float mod[kFloatsPerRow];
+    for (size_t i = 0; i < kFloatsPerRow; ++i) {
+        mod[i] = static_cast<float>(i) / 32.f - 1.f;
+    }
+    const auto call = [&](float knob, float row) {
+        st.index = knob;
+        setIndexRow(st, row);
+        for (size_t i = 0; i < kFloatsPerRow; ++i) {
+            timbre[i] = 0.5f;
+        }
+        std::memcpy(before, timbre, sizeof before);
+        aalto2mod::timbreMod(timbre, mod, osc, api());
+    };
+
+    // The knob full, the row at zero: the timbre as the resampler drew it, and nothing
+    // measured.
+    call(aalto2mod::kIndexFullScale, 0.f);
+    CHECK_EQ(firstDifference(timbre, before, kFloatsPerRow), kFloatsPerRow);
+    CHECK_EQ(st.tmVactrol.y, 0.f);
+    CHECK(!st.tmMeterValid);
+    // The knob at zero, the row full: the sweep rises from zero toward its full size,
+    // and the meter takes its block.
+    call(0.f, aalto2mod::kIndexFullScale);
+    CHECK(firstDifference(timbre, before, kFloatsPerRow) < kFloatsPerRow);
+    CHECK(st.tmVactrol.y > 0.f);
+    CHECK(st.tmVactrol.y < 1.f);
+    CHECK(st.tmMeterValid);
+    float least;
+    float greatest;
+    extremesOf(timbre, least, greatest);
+    CHECK_EQ(st.tmMeterMin, least);
+    CHECK_EQ(st.tmMeterMax, greatest);
+    // Below and above the knob, as the modulator is.
+    CHECK(least < 0.5f);
+    CHECK(greatest > 0.5f);
+}
+
+TEST(timbreMod_takes_its_depth_from_the_index_row_half_by_half)
+{
+    // An invocation is two core calls, the first over the first half of the entry's
+    // index row and the second over the second. FM is off and the knob at zero: the
+    // row is an envelope that has only reached the second half, and the timbre knob is
+    // at zero, where a sweep can only go up.
+    static unsigned char oscStorage[16] = {}; // an address no test before used
+    const void* const osc = oscStorage;
+    aalto2mod::OscState& st = claimedAndTuned(osc);
+    st.fm = 0.f;
+    st.index = 0.f;
+    st.timbreMod = 1.f;
+    setIndexRow(st, 0.f);
+    for (size_t i = kHalfRow; i < kFloatsPerRow; ++i) {
+        st.indexRow[i] = aalto2mod::kIndexFullScale;
+    }
+
+    alignas(16) float timbre[kFloatsPerRow];
+    alignas(16) float before[kFloatsPerRow];
+    alignas(16) float mod[kFloatsPerRow];
+    for (size_t i = 0; i < kFloatsPerRow; ++i) {
+        mod[i] = static_cast<float>(i) / 32.f - 1.f;
+    }
+    const auto call = [&] {
+        for (size_t i = 0; i < kFloatsPerRow; ++i) {
+            timbre[i] = 0.f;
+        }
+        std::memcpy(before, timbre, sizeof before);
+        aalto2mod::timbreMod(timbre, mod, osc, api());
+    };
+
+    // The first core call: its half of the row is at zero. The timbre is untouched, not
+    // a sample of it written, and nothing is measured.
+    CHECK_EQ(st.tmCall, 0);
+    call();
+    CHECK_EQ(firstDifference(timbre, before, kFloatsPerRow), kFloatsPerRow);
+    CHECK_EQ(st.tmVactrol.y, 0.f);
+    CHECK(!st.tmMeterValid);
+    // The second: its half is at the full knob. The sweep starts rising, and the block
+    // it wrote is the meter: nothing below the knob, where the clamp holds it.
+    call();
+    CHECK(firstDifference(timbre, before, kFloatsPerRow) < kFloatsPerRow);
+    CHECK(st.tmVactrol.y > 0.f);
+    CHECK(st.tmMeterValid);
+    float least;
+    float greatest;
+    extremesOf(timbre, least, greatest);
+    CHECK_EQ(least, 0.f);
+    CHECK_EQ(st.tmMeterMin, least);
+    CHECK_EQ(st.tmMeterMax, greatest);
+    CHECK(greatest > 0.f);
+    const float y = st.tmVactrol.y;
+    // The invocation is over, and the voice hook starts the count over. In the next one
+    // the row is at zero: the first core call fades what is left of the sweep, and
+    // measures that all the same. (The pair of the invocation before is the meter
+    // hook's to take; here it is marked taken.)
+    CHECK_EQ(st.tmCall, 0);
+    st.tmMeterValid = false;
+    aalto2mod::keepIndexRow(st, nullptr);
+    call();
+    CHECK(st.tmVactrol.y < y);
+    CHECK(st.tmMeterValid);
 }
 
 // ---- The timbre-meter hook -------------------------------------------------------------------
@@ -1217,21 +1627,6 @@ float floatIn(const unsigned char* voice, size_t offset)
     return value;
 }
 
-// The least and the greatest sample of a block.
-void extremesOf(const float* block, float& least, float& greatest)
-{
-    least = block[0];
-    greatest = block[0];
-    for (size_t i = 1; i < kFloatsPerRow; ++i) {
-        if (block[i] < least) {
-            least = block[i];
-        }
-        if (block[i] > greatest) {
-            greatest = block[i];
-        }
-    }
-}
-
 // Two modulators, one on each side of zero, both shallower than the knob's distance to
 // the ends of the range: with the timbre knob at 0.5 and the index knob full, the low
 // one takes the route's output below the knob and the high one above it, and at the
@@ -1248,8 +1643,8 @@ float modHigh(size_t i)
 }
 
 // One core call of the timbre route for `osc`, as its hook sees it: the entry's toggle
-// at `toggle` and its index knob at `index` (what refreshOscState would have read into
-// it), the timbre buffer filled with the knob's `knob`, and one of the two modulators.
+// at `toggle` and its index row at `index`, real units from sample to sample, the timbre
+// buffer filled with the knob's `knob`, and one of the two modulators.
 void coreCall(
     const void* osc, aalto2mod::OscState& st, float toggle, float index, float knob, bool high,
     float* timbre
@@ -1257,6 +1652,7 @@ void coreCall(
 {
     st.timbreMod = toggle;
     st.index = index;
+    setIndexRow(st, index);
     float mod[kFloatsPerRow];
     for (size_t i = 0; i < kFloatsPerRow; ++i) {
         timbre[i] = knob;

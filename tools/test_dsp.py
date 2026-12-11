@@ -26,6 +26,11 @@ off, the default, the hook writes nothing once the vactrol is zero, and with the
 index knob at zero it has nothing to modulate: both renders are bit-identical to the
 pristine plugin.
 
+The depth of both routes is the mod index as the plugin hands it to the oscillator, not
+the knob alone: whatever is patched into the mod index drives the AM and the timbre route
+as it drives the FM. The patcher tests patch envelope 2 into the mod index, with the knob
+itself at zero and FM off, and the routes follow the envelope.
+
 The edge tests switch a route's toggle in a held note, at eight instants from 0.5 s on,
 and hold the largest step between two samples around each edge to the largest step of
 the two steady sounds the edge goes between. The FM edges are the plugin's own
@@ -75,6 +80,26 @@ CARRIER_HZ = 220
 # anything, and how much of it may survive the ring modulation.
 CARRIER_AUDIBLE = 0.01
 RING_RESIDUAL = 0.1
+
+# ---- The mod index as the patch leaves it -------------------------------------------------------
+#
+# A cord from envelope 2's output to the mod index inlet. The envelope is set to rise to
+# its full level and stay there, so that the index row rises from zero to 20 in the first
+# 25 ms of the note and stands (measured). The cord's amount is `osc/index_p`: at 1 the
+# row reads 20, and at its default of 0.5 the cord adds nothing.
+ENV2_TO_INDEX = ((15, 25),)
+ENVELOPE_2 = ("--norm", "env2/attack=0.02", "--norm", "env2/decay=0.02",
+              "--norm", "env2/sustain=1", "--norm", "env2/level=1")
+# The windows that show a route following the envelope: the first two milliseconds of
+# the note, where the index row is still near zero, and a stretch after it has settled.
+ENVELOPE_EARLY = (0.0, 0.002)
+ENVELOPE_LATE = (0.2, 0.45)
+# How much of a render's peak a route has to move the waveform for a comparison of
+# its renders to prove anything.
+ROUTE_AUDIBLE = 0.05
+# How small the difference between the two renders at the start of the note has to be
+# against the one after the envelope's rise, for the route to be following the envelope.
+ENVELOPE_EARLY_SHARE = 0.05
 
 # ---- A toggle edge in a held note -------------------------------------------------------------
 #
@@ -274,6 +299,67 @@ class RenderTestCase(unittest.TestCase):
         """The edges in `directions` of `route`'s `toggle`, each held to EDGE_MARGIN."""
         self.assert_toggle_edge(route, toggle, render, directions, EDGE_MARGIN, "makes a click")
 
+    # ---- A route and the mod index as the patch leaves it ---------------------------------------
+
+    def patched_index(self, amount: str = "1") -> tuple[str, ...]:
+        """Flags that patch envelope 2 into the mod index, with the cord's amount at
+        `amount`, and make the envelope rise to its full level in the first 25 ms of the
+        note. The harness loads the state a flag names before it applies any other."""
+        state = getattr(self, "_patched_state", None)
+        if state is None:
+            state = self._patched_state = h.state_with_cords(
+                self.tmp("env2-to-index.state"), *ENV2_TO_INDEX)
+        return ("--load-state", str(state), "--norm", f"osc/index_p={amount}", *ENVELOPE_2)
+
+    def assert_patch_reaches_the_index(self) -> None:
+        """The cord is live in the patched state: with FM on, the vendor's plugin sounds
+        the envelope on the carrier's pitch, where with the cord's amount at its default
+        it does not. This is what the routes are held to."""
+        centred = h.render(h.pristine(), self.tmp("patch-centred.wav"), "--seconds", SECONDS,
+                           *self.patched_index("0.5"))
+        live = h.render(h.pristine(), self.tmp("patch-live.wav"), "--seconds", SECONDS,
+                        *self.patched_index())
+        self.assertGreater(h.compare(centred, live)["max_abs_diff"], KNOB_AUDIBLE)
+
+    def assert_route_follows_the_envelope(self, route: str, render, name: str, *knobs: str
+                                          ) -> tuple[Path, Path]:
+        """The route `route` runs at the depth of the index row, knob or patch.
+
+        `knobs` are to take FM off and leave the mod index knob at zero, so that the
+        route has nothing of the knob's own. a: the sound with the route off; b: with it
+        on, while the envelope patched into the mod index rises. The two are close while
+        the index row still is, and apart once the envelope has risen. With the cord's
+        amount at its default, where the row is the knob's zero again, the route switched
+        on changes nothing. Returns a and b.
+        """
+        patch = self.patched_index()
+        self.assert_patch_reaches_the_index()
+        a = render(f"{name}-off.wav", *knobs, *patch, "--norm", f"{route}=0")
+        b = render(f"{name}-on.wav", *knobs, *patch, "--norm", f"{route}=1")
+        c = render(f"{name}-centred.wav", *knobs, *self.patched_index("0.5"),
+                   "--norm", f"{route}=1")
+        self.assertEqual(h.stats(b)["nonfinite"], 0)
+
+        # The route follows the envelope: the two renders differ hardly at all in the
+        # first two milliseconds, where the index row is still near zero, and clearly
+        # once the envelope has risen.
+        rate, samples_a = read_wav(a)
+        _, samples_b = read_wav(b)
+        early = largest_difference(samples_a, samples_b, rate, *ENVELOPE_EARLY)
+        late = largest_difference(samples_a, samples_b, rate, *ENVELOPE_LATE)
+        self.assertGreater(late, ROUTE_AUDIBLE * h.stats(a)["peak"],
+                           f"the {route} route did not follow the envelope patched into "
+                           f"the mod index")
+        self.assertLess(early, ENVELOPE_EARLY_SHARE * late,
+                        f"the {route} route did not follow the envelope as it rose")
+
+        # With the cord adding nothing the row is the knob's zero: the route has nothing
+        # to modulate, and its render is the one with the route off, bit for bit.
+        result = h.compare(a, c)
+        self.assertEqual(result["max_abs_diff"], 0)
+        self.assertEqual(result["num_diff"], 0)
+        return a, b
+
 
 class FmGateTests(RenderTestCase):
     def test_fm_on_is_bit_identical_to_pristine(self):
@@ -379,13 +465,29 @@ class AmRouteTests(RenderTestCase):
                     f"am at {rate} Hz", "osc/am", render_at_rate
                 )
 
+    def test_am_route_follows_the_mod_index_as_patched(self):
+        # The depth of the route is the mod index as the plugin hands it to the
+        # oscillator. With envelope 2 patched into the mod index, the knob at zero and FM
+        # off, the ring modulation follows the envelope, where before it stayed dry
+        # because the knob itself was at zero.
+        a, b = self.assert_route_follows_the_envelope(
+            "osc/am", self.render_am, "modded-am-patched", "--norm", "osc/fm=0",
+            "--norm", "osc/index=0")
+        # Where the envelope has risen the index row is past the full knob, and the ring
+        # modulation takes the carrier's fundamental away, as the knob's own full depth
+        # does (the first 20 ms of the note sound before the envelope has risen).
+        amplitude_a = h.tone(a, CARRIER_HZ)["amplitude"]
+        amplitude_b = h.tone(b, CARRIER_HZ)["amplitude"]
+        self.assertGreater(amplitude_a, CARRIER_AUDIBLE)
+        self.assertLess(amplitude_b, RING_RESIDUAL * amplitude_a)
+
 
 class TimbreRouteTests(RenderTestCase):
     # The third harmonic of the 220 Hz carrier, where the harmonic test measures.
     THIRD_HARMONIC_HZ = 660
     # How much of the carrier's peak the sweep has to move the waveform for the
     # comparison to prove anything.
-    SWEEP_AUDIBLE = 0.05
+    SWEEP_AUDIBLE = ROUTE_AUDIBLE
 
     def render_timbre(self, name: str, *flags: str) -> Path:
         """A modded render of A3 with the voice and the core-timbre hook proven live, and
@@ -443,6 +545,21 @@ class TimbreRouteTests(RenderTestCase):
         self.assert_toggle_edge("timbre", "osc/timbre_mod", self.render_timbre, (self.EDGE_ON,),
                                 TIMBRE_ON_MARGIN,
                                 "is a larger transient than the vactrol's rise leaves")
+
+    def test_timbre_route_follows_the_mod_index_as_patched(self):
+        # The depth of the route is the mod index as the plugin hands it to the
+        # oscillator. With envelope 2 patched into the mod index, the knob at zero and FM
+        # off, the sweep follows the envelope, where before it stayed still because the
+        # knob itself was at zero. The timbre meter that moves the dial is folded from
+        # this sweep's own buffer (osc_state_tests.cpp), so it goes where the sweep goes.
+        a, b = self.assert_route_follows_the_envelope(
+            "osc/timbre_mod", self.render_timbre, "modded-tm-patched", "--norm", "osc/fm=0",
+            "--norm", "osc/index=0", "--norm", "osc/timbre=0")
+        # Where the envelope has risen the index row is past the full knob, and the sweep
+        # folds the carrier as the knob's own full depth does.
+        amplitude_a = h.tone(a, self.THIRD_HARMONIC_HZ)["amplitude"]
+        amplitude_b = h.tone(b, self.THIRD_HARMONIC_HZ)["amplitude"]
+        self.assertGreater(amplitude_b, 2 * amplitude_a)
 
 
 if __name__ == "__main__":

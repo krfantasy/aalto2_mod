@@ -46,14 +46,14 @@ complete worked example of the method.
 
 Three toggles in the Complex Oscillator. Each switches one route of the modulation
 oscillator to the carrier: to its pitch, its amplitude or its timbre. The **mod index**
-knob is the depth they all share: half the knob is half the depth, and at zero the AM and
-timbre routes change nothing.
+is the depth they all share, the knob and whatever the patcher feeds into it: half is
+half the depth, and at zero the AM and timbre routes change nothing.
 
 | Toggle | Parameter | Default | Switched on |
 |---|---|---|---|
 | `fm` | `osc/fm` | on | The stock behaviour: the mod index knob sets the pitch modulation. Switched **off**, the mod index no longer reaches the carrier's pitch; the modulation fades out over about 20 ms and is back within about 2 ms. |
-| `am` | `osc/am` | off | Ring modulation: the carrier is crossfaded toward the carrier times the modulator. |
-| `timbre` | `osc/timbre_mod` | off | The modulator is added to the carrier's fold amount, around the timbre knob's position. At the full mod index it swings the knob's whole range to either side. |
+| `am` | `osc/am` | off | Ring modulation: the carrier is crossfaded toward the carrier times the modulator, as deep as the mod index stands. |
+| `timbre` | `osc/timbre_mod` | off | The modulator is added to the carrier's fold amount, around the timbre knob's position, as deep as the mod index stands. At the full mod index it swings the knob's whole range to either side. |
 
 - With the defaults the plugin renders bit for bit as the vendor's does, so every existing
   preset sounds exactly as before. The test suite proves it for the default patch, at
@@ -66,13 +66,24 @@ timbre routes change nothing.
   With an envelope or an LFO patched into the knob, the needle sweeps across the dial as
   in the vendor's plugin, with FM off as with FM on. It shows what modulates the knob, so
   it sweeps with all three toggles off as well.
+- **What is patched into the mod index drives the AM and timbre routes too.** A route
+  takes its depth from the mod index as the patch leaves it, sample by sample, whatever
+  the source: an envelope patched into the mod index moves the route as it moves the FM,
+  with the knob at zero or anywhere else. As in the vendor's plugin, a cord into the mod
+  index adds nothing at its default amount, half: the patch amount has to be turned up
+  or down before the cord is heard. And a route takes the row no deeper than the full
+  knob, as the oscillator takes it for the FM: a cord can drive the mod index to 20,
+  where the knob's own range ends at 11, and nothing sweeps further than at 11.
 - **The timbre dial shows the timbre route.** With `timbre` on, the dial's trail follows
   the timbre as the modulator moves it, each voice on its own, the way the pitch dial
   moves under FM. It is the plugin's own display: the mod feeds it the timbre the
   oscillator is actually using, where the knob stands and what is patched into it plus
-  the modulator's swing, in place of the knob's position alone. With the route off the
-  dial shows what it shows in the vendor's plugin. Measured in the harness; not yet
-  looked at in Live.
+  the modulator's swing, in place of the knob's position alone. So with `timbre` on, both
+  knobs at zero and envelope 2 patched into the mod index at full amount, the dial moves
+  as the envelope opens. Measured in the harness with the editor's flag set by the
+  debugger: the pair behind the dial is 0 … 0 in the first two blocks of the note,
+  0 … 0.18 at 13 ms, 0.37 … 0.52 at 16 ms and 0 … 0.99 at 80 ms. With the route off the
+  dial shows what it shows in the vendor's plugin. Not yet looked at in Live.
 - **On the panel**: three small squares with the captions `am`, `timbre` and `fm`, from
   left to right, in the bottom row of the Complex Oscillator between the MODULATOR and
   CARRIER labels. The square is the control; clicking its caption does not toggle, as
@@ -242,10 +253,6 @@ holds for no other build.
   vendor's still, so a host running under Rosetta loads the stock plugin. Signing the
   patched bundle signs both slices: in the x86_64 slice the signature and three header
   fields differ from the vendor's file.
-- **AM and timbre follow the mod index knob itself**, not what is patched into that
-  knob: an LFO into the mod index jack does not drive them in this version. The knob's
-  display does follow the patch, so with FM off the needle can sweep while their depth
-  stays where the knob is.
 - **AM at exactly a 1:1 ratio, in phase, gives a DC offset.** Carrier times modulator is
   a one-sided signal then (mean +0.100 at full depth, measured). Nothing removes it.
 - **The vactrol is the plugin's own, and so is its tail.** It is tuned for the rate it

@@ -27,6 +27,17 @@ float depthFromIndex(float indexReal)
     return std::clamp(indexReal / kIndexFullScale, 0.f, 1.f);
 }
 
+bool indexRowHasDepth(const float* index)
+{
+    for (int i = 0; i < kHostSamplesPerCoreCall; ++i) {
+        // As depthFromIndex reads it: a reading above zero is a depth, the rest is not.
+        if (index[i] > 0.f) {
+            return true;
+        }
+    }
+    return false;
+}
+
 float stepVactrol(Vactrol& v, float target, VactrolProcessFn process)
 {
     const float y = process(&v, target);
@@ -36,14 +47,20 @@ float stepVactrol(Vactrol& v, float target, VactrolProcessFn process)
     return v.y;
 }
 
+// The depth of the index row at core sample `i`, 0…1: the host sample the core sample
+// stands for, read as the knob is read.
+float depthAt(const float* index, int i)
+{
+    return depthFromIndex(index[i / kCoreCallsPerVoiceBlock]);
+}
+
 void applyAm(
-    float* carrier, const float* mod, float depth, float enabled, Vactrol& v,
+    float* carrier, const float* mod, const float* index, float enabled, Vactrol& v,
     VactrolProcessFn process
 )
 {
-    const float target = depth * enabled;
     for (int i = 0; i < kCoreBlockSamples; ++i) {
-        const float r = stepVactrol(v, target, process);
+        const float r = stepVactrol(v, depthAt(index, i) * enabled, process);
         if (r == 0.f) {
             continue; // exactly dry: the sample stays as the core wrote it
         }
@@ -52,13 +69,12 @@ void applyAm(
 }
 
 void applyTimbreMod(
-    float* timbreArg, const float* mod, float depth, float enabled, Vactrol& v,
+    float* timbreArg, const float* mod, const float* index, float enabled, Vactrol& v,
     VactrolProcessFn process
 )
 {
-    const float target = depth * enabled;
     for (int i = 0; i < kCoreBlockSamples; ++i) {
-        const float r = stepVactrol(v, target, process);
+        const float r = stepVactrol(v, depthAt(index, i) * enabled, process);
         if (r == 0.f) {
             continue; // nothing to add: the sample stays as the resampler drew it
         }

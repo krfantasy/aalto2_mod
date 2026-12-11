@@ -25,6 +25,13 @@
 // instances on parallel threads, so every value lives in the oscillator's own
 // entry: there is nothing process-wide to race on.
 //
+// The routes' depth is the mod index as the patch leaves it. The AM and the timbre
+// route read it from the entry's index row, which is kept here from the plugin's own
+// block before the FM gate can hand the oscillator a copy with the row at zero
+// (keepIndexRow in osc_state.cpp). So with the knob at zero and an envelope patched
+// into the mod index the routes follow the envelope, as the oscillator's FM does,
+// whether FM is on or off.
+//
 // This hook writes nothing of the plugin's own. With the FM toggle off the oscillator
 // is called with a gated copy of its input block, kept in the oscillator's entry
 // (gatedInput in osc_state.cpp), and processVoice's block stays as the plugin filled
@@ -38,13 +45,18 @@ aalto2mod_on_voice_oscillator(const void* osc, const void* synth, const float* r
 
 namespace aalto2mod {
 
-const float* onVoiceOscillator(const void* osc, const void* synth, const float* rows)
+const float*
+onVoiceOscillator(const void* osc, const void* synth, const float* rows, const ml::Api& api)
 {
     OscState& st = stateFor(osc);
-    refreshOscState(st, synth);
+    refreshOscState(api, st, synth);
     // Before the oscillator is called, so that the AM route's vactrol in its after-core
     // hook and the timbre route's in its core-timbre hook move by their rates.
-    tuneVactrols(st, osc);
+    tuneVactrols(st, oscillatorOneOverRate(osc), api);
+    // Before the gate, and from the plugin's own block: the routes are to follow the
+    // mod index as the patch left it, whether the gate zeroes the row for the oscillator
+    // or lets it through.
+    keepIndexRow(st, rows);
     const float* const block = gatedInput(st, rows);
     // After the gate, so the dump shows the rows as the oscillator receives them. The
     // index written to index_param.txt stays the store's: the knob, not the gated row.
@@ -57,5 +69,5 @@ const float* onVoiceOscillator(const void* osc, const void* synth, const float* 
 extern "C" const float*
 aalto2mod_on_voice_oscillator(const void* osc, const void* synth, const float* rows)
 {
-    return aalto2mod::onVoiceOscillator(osc, synth, rows);
+    return aalto2mod::onVoiceOscillator(osc, synth, rows, aalto2mod::ml::pluginApi());
 }
