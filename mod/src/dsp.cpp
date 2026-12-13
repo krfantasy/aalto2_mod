@@ -1,20 +1,18 @@
 #include "dsp.hpp"
 
-#include <algorithm>
-#include <cmath>
-
 namespace aalto2mod {
 
-namespace {
-
-// Below this a vactrol that decays toward zero is zero: -120 dBFS. Where the cut lands
-// is the plugin's curve's to say. A release leaves the fast part of its way in about
-// ten milliseconds and is then slowed toward a hundredth of its rate, so the cut comes
-// about nine seconds after the switch-off: the curve is below -40 dB half a second in
-// and below -60 dB after not quite two.
-constexpr float kSnapToZero = 1e-6f;
-
-} // namespace
+bool indexRowHasDepth(const float* index)
+{
+    for (int i = 0; i < kHostSamplesPerCoreCall; ++i) {
+        // A reading above zero is something to modulate at, the rest is not. A NaN
+        // fails the comparison.
+        if (index[i] > 0.f) {
+            return true;
+        }
+    }
+    return false;
+}
 
 float depthFromIndex(float indexReal)
 {
@@ -24,59 +22,43 @@ float depthFromIndex(float indexReal)
     if (!(indexReal > 0.f)) {
         return 0.f;
     }
-    return std::clamp(indexReal / kIndexFullScale, 0.f, 1.f);
+    return indexReal > kIndexFullScale ? 1.f : indexReal / kIndexFullScale;
 }
 
-bool indexRowHasDepth(const float* index)
-{
-    for (int i = 0; i < kHostSamplesPerCoreCall; ++i) {
-        // As depthFromIndex reads it: a reading above zero is a depth, the rest is not.
-        if (index[i] > 0.f) {
-            return true;
-        }
-    }
-    return false;
-}
-
-float stepVactrol(Vactrol& v, float target, VactrolProcessFn process)
-{
-    const float y = process(&v, target);
-    if (target == 0.f && std::fabs(y) < kSnapToZero) {
-        v.y = 0.f;
-    }
-    return v.y;
-}
-
-// The depth of the index row at core sample `i`, 0…1: the host sample the core sample
-// stands for, read as the knob is read.
-float depthAt(const float* index, int i)
-{
-    return depthFromIndex(index[i / kCoreCallsPerVoiceBlock]);
-}
-
-void applyAm(
-    float* carrier, const float* mod, const float* index, float enabled, Vactrol& v,
-    VactrolProcessFn process
+void stepRouteVactrol(
+    Vactrol& v, bool enabled, const float* index, VactrolBlock& out,
+    VactrolProcessBlockFn processBlock
 )
 {
+    // The row the vactrol is to be given, on the stack: it is spent with the call.
+    float targets[kVactrolBlockSamples];
+    for (int i = 0; i < kVactrolBlockSamples; ++i) {
+        targets[i] = enabled ? depthFromIndex(index[i]) : 0.f;
+    }
+    out = processBlock(&v, targets);
+}
+
+void applyAm(float* carrier, const float* mod, const float* stepped)
+{
     for (int i = 0; i < kCoreBlockSamples; ++i) {
-        const float r = stepVactrol(v, depthAt(index, i) * enabled, process);
-        if (r == 0.f) {
-            continue; // exactly dry: the sample stays as the core wrote it
+        const float r = stepped[i / kCoreCallsPerVoiceBlock];
+        if (!(r > 0.f)) {
+            // No depth: the sample stays as the core wrote it. A value that is not a
+            // number is no depth either, and fails the comparison.
+            continue;
         }
         carrier[i] *= (1.f - r) + r * mod[i];
     }
 }
 
-void applyTimbreMod(
-    float* timbreArg, const float* mod, const float* index, float enabled, Vactrol& v,
-    VactrolProcessFn process
-)
+void applyTimbreMod(float* timbreArg, const float* mod, const float* stepped)
 {
     for (int i = 0; i < kCoreBlockSamples; ++i) {
-        const float r = stepVactrol(v, depthAt(index, i) * enabled, process);
-        if (r == 0.f) {
-            continue; // nothing to add: the sample stays as the resampler drew it
+        const float r = stepped[i / kCoreCallsPerVoiceBlock];
+        if (!(r > 0.f)) {
+            // No depth: the sample stays as the resampler drew it. A value that is not a
+            // number is no depth either, and fails the comparison.
+            continue;
         }
         float value = timbreArg[i] + r * mod[i];
         if (!(value > 0.f)) {

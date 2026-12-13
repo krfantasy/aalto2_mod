@@ -51,7 +51,7 @@ half the depth, and at zero the AM and timbre routes change nothing.
 
 | Toggle | Parameter | Default | Switched on |
 |---|---|---|---|
-| `fm` | `osc/fm` | on | The stock behaviour: the mod index knob sets the pitch modulation. Switched **off**, the mod index no longer reaches the carrier's pitch; the modulation fades out over about 20 ms and is back within about 2 ms. |
+| `fm` | `osc/fm` | on | The stock behaviour: the mod index knob sets the pitch modulation. Switched **off**, the mod index no longer reaches the carrier's pitch; the modulation's depth fades over about 25 ms, to 21 dB down, and is back within a millisecond. |
 | `am` | `osc/am` | off | Ring modulation: the carrier is crossfaded toward the carrier times the modulator, as deep as the mod index stands. |
 | `timbre` | `osc/timbre_mod` | off | The modulator is added to the carrier's fold amount, around the timbre knob's position, as deep as the mod index stands. At the full mod index it swings the knob's whole range to either side. |
 
@@ -95,19 +95,26 @@ half the depth, and at zero the AM and timbre routes change nothing.
   oscillator's `mod out` through `am`, `timbre` and `fm` on to the gate, and back.
   Checked in the editor host; not yet looked at in Live.
 - Switching AM or timbre during a held note is a crossfade through the plugin's own
-  `ml::Vactrol`, not a smoother of the mod's own. The plugin keeps two of them in every
-  oscillator, for its index row and its timbre row; each route keeps one too, laid out
-  as the plugin's, and steps it by the plugin's own `process`, with rates made by the
-  plugin's own `calcCoeffs` from the rate it tuned its two for. So the routes rise and
-  fall as the plugin's own rows do: a vactrol's fast attack and slow, slowing release,
-  after the vactrols of the Buchla 259 this oscillator descends from. In time the rise
-  is 63 % done in 0.2 ms and 99 % in 0.9 ms; the release is down to a tenth in 48 ms
-  and then ever slower (`docs/research/aalto-2.0.3-arm64.md`, "ml::Vactrol", has the
-  code and the measurements). The AM edges make no step larger than the waveform's own
-  at 44.1, 48 or 96 kHz, and timbre switched off does not at 44.1 and 48 kHz. Timbre
-  switched on is a brief transient, and at 96 kHz timbre switched off a slightly larger
-  step ("Known limits"). A route is exactly dry about nine seconds after a switch-off —
-  then it stops running until it is needed again.
+  `ml::Vactrol`, not a smoother of the mod's own, run the way the plugin runs the one
+  that smooths its FM depth. The plugin keeps two of them in every oscillator, for its
+  index row and its timbre row; it tunes each for the host's rate and steps it once per
+  voice block, the whole row at a time, through the vactrol's block form. Each route
+  keeps one too, laid out as the plugin's, tuned by the plugin's own `calcCoeffs` for
+  the same rate and stepped by the same block form, once per voice block, over the
+  route's mod depth: the mod index as the patch leaves it, taken as 0…1 — the depth the
+  routes have always had, half the knob being half depth. (The index's 0…11 is the FM's
+  scale, and the oscillator's own vactrol's to work in.) The result is a vactrol's fast
+  attack and slow, slowing release, after the vactrols of the Buchla 259 this
+  oscillator descends from: in time the rise is 63 % done in 0.21 ms and 99 % in
+  0.88 ms; the release is half done in 7 ms, a tenth is left in 48 ms and then ever
+  slower, a hundredth in 424 ms (`docs/research/aalto-2.0.3-arm64.md`, "ml::Vactrol",
+  has the code and the measurements). The AM edges make no step larger than the
+  waveform's own at 44.1, 48 or 96 kHz, and timbre switched off does not at 44.1 and
+  48 kHz. Timbre switched on is a brief transient, and at 96 kHz timbre switched off a
+  slightly larger step ("Known limits"). The plugin never cuts a vactrol off and
+  neither does the mod: a release only slows down, and what is left of it stops
+  reaching the output about thirteen seconds after a switch-off, fifteen for timbre
+  ("Known limits").
 
 ## What you need
 
@@ -157,7 +164,8 @@ reordered: Live loads the plugin with all five hooks installed, and the page pro
 the hooks need works in Live. Confirmed there by ear and eye: the toggles, the three
 routes, switching AM or timbre during a held note, the saved toggle states and the stock
 presets behave as described above. The commits after that build (`41d689f`'s popups,
-`daf3607`'s vactrol smoother) pass the same offline suite; give each new build the same
+`daf3607`'s vactrol smoother and the changes since, down to the routes stepping the
+plugin's own block form) pass the same offline suite; give each new build the same
 listen in Live before trusting it. Any trouble in Live is undone with
 `tools/restore_original.sh` ("Troubleshooting").
 
@@ -255,36 +263,42 @@ holds for no other build.
   fields differ from the vendor's file.
 - **AM at exactly a 1:1 ratio, in phase, gives a DC offset.** Carrier times modulator is
   a one-sided signal then (mean +0.100 at full depth, measured). Nothing removes it.
-- **The vactrol is the plugin's own, and so is its tail.** It is tuned for the rate it
-  is stepped at, so its curve is the same in time at every host rate. The plugin never
-  needs one of its own to end; a route does, since the hook stops running it once its
-  vactrol is exactly zero, and the mod makes it so below -120 dB. So a route switched
-  off is exactly dry about nine seconds later — 8.9 to 9.0 s, measured at 44.1 and
-  48 kHz — and keeps running until then. It is inaudible long before: what is left of
-  AM is 21 dB down 50 ms after the switch, 33 dB down after 200 ms and 50 dB down
-  after a second; what is left of timbre, which does not fade linearly, 19 dB and
-  36 dB down at the last two of those.
+- **The vactrol is the plugin's own, and so is its tail.** It is tuned for the host's
+  rate and stepped once per voice block, as the plugin steps its own, so its curve is
+  the same in time at every host rate. The plugin never cuts one of its own off, and
+  the mod does not either: a release only ever slows down, and never comes back to
+  exactly zero (in a float it stops moving 91.6 s after the switch). So a route keeps
+  running from its first use on, and what is left of its release stops reaching the
+  output once it is under a bit of it: a render with AM switched off is bit-identical
+  to one with it off all along from 12.6 s after the switch, and one with timbre
+  switched off, the knob at the bottom of its range, from 15.0 s (48 kHz). It is
+  inaudible long before. What is left of a route, under the dry sound's peak, 50 ms,
+  200 ms and a second after the switch: AM 14, 27 and 44 dB; timbre 3, 10 and 25 dB —
+  it does not fade linearly.
 - **Switching timbre on in a held note is a brief transient** at the full mod index.
   The vactrol rises in under a millisecond, which spreads the change of waveform itself
   over about twenty samples instead of hiding it: the largest step between two samples
-  is up to 2.44 times the waveform's own at 48 kHz, at one of the eight measured
-  instants (1.45 at most at the other seven). Without the crossfade the same edges step
+  is up to 2.68 times the waveform's own at 48 kHz, at one of the eight measured
+  instants (1.38 at most at the other seven). Without the crossfade the same edges step
   up to 4.4 times the waveform's own. Measured by the same probe outside the suite at
-  the other rates: 2.01 at 44.1 kHz and 1.50 at 96 kHz; and timbre switched off, 1.04
+  the other rates: 1.92 at 44.1 kHz and 1.60 at 96 kHz; and timbre switched off, 1.04
   to 1.11 at 44.1 kHz, but 1.29 to 1.38 at 96 kHz, its release passing through
-  waveforms with more high-frequency content in the wider band. The switch also makes
-  a brief level swell: about +13 % above the settled level, back within 5 % of it in
-  6 ms at 48 kHz (+25 % in 10 ms at 44.1 kHz, +29 % in 11 ms at 96 kHz), measured with
-  one-period RMS windows. At the full knob the toggle also steps the loudness itself,
-  dry to swept, by about +43 % — the swept sound is simply the louder one.
+  waveforms with more high-frequency content in the wider band. The sound itself also
+  swells as the sweep starts. Measured with FM off, so that the knob feeds the timbre
+  route alone, in one-period RMS windows against the settled swept sound: +19 % above
+  it, back within 5 % of it in 6.5 ms at 48 kHz (+27 % in 11 ms at 44.1 kHz, +29 % in
+  12 ms at 96 kHz). There the toggle also steps the loudness itself, dry to swept, by
+  +43 % in RMS at 48 kHz (+58 % at 44.1 kHz, +36 % at 96 kHz) — the swept sound is
+  simply the louder one.
 - **One instance holds four entries of a table of 256.** An entry is reused once its
   oscillator has not been processed for a second, so loading and unloading instances
   does not fill the table. More than 64 instances processed at the same time have to
   share it: an oscillator that loses its entry then starts its AM or timbre crossfade
   over. One thing remains: an instance that starts within that second at the address
-  of one that had AM or timbre on carries the rest of that fade-out — 33 dB down after
-  200 ms of sounding, and exactly over after about nine seconds of it — and it is heard
-  only if a note sounds in that time.
+  of one that had AM or timbre on carries the rest of that fade-out — 27 dB under the
+  dry sound's peak after 200 ms of it, for AM, and out of the output after about
+  thirteen seconds of it, fifteen for timbre at the bottom of its range — and it is
+  heard only if a note sounds in that time.
 - **The toggles are additions to the oscillator panel.** No stock widget is moved.
   Clicking a caption's text does not toggle: its square is the control, as with the
   stock toggles.

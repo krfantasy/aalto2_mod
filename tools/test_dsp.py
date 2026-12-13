@@ -9,22 +9,28 @@ index knob then sounds exactly like an index of zero. With osc/fm on, the defaul
 the hook copies nothing and writes nothing.
 
 With osc/am on, the after-core hook crossfades the carrier the oscillator core has
-just written toward the carrier times the modulator, `carrier * ((1 - r) + r * mod)`,
-with r the value of the plugin's own ml::Vactrol, the vactrol the plugin smooths its
-oscillator's index and timbre rows with: it rises in under a millisecond, falls to a
-tenth in about 50 ms and then ever more slowly, and is exactly zero about nine seconds
-after the switch-off. The mod index knob is the depth (index 0 is dry, the full knob is
-a pure ring modulation). With osc/am off, the default, the hook writes nothing once the
-vactrol is zero, and with the knob at zero it has nothing to modulate: both renders are
-bit-identical to the pristine plugin.
+just written toward the carrier times the modulator, `carrier * ((1 - r) + r * mod)`.
+r is the route's mod depth, as it always was: the index row over the full knob, 0…1.
+The plugin's own ml::Vactrol smooths it, run as the oscillator runs its own for the
+FM: stepped through the plugin's block form, once per voice block over the whole row,
+and tuned for the host rate; its value is r. It rises in under a millisecond and,
+switched off, falls to half in 7 ms, a tenth in 48 ms and a hundredth in 424 ms, and
+then tails off for seconds without ever being exactly zero; the render is
+bit-identical to the one with the route off again about thirteen seconds after the
+switch-off. Read from the rendered audio, the route's depth after its switch-off is
+what the plugin's own vactrol stands at on that depth, to within a per cent
+(test_am_release_is_the_vactrols_release). The mod index knob is the depth (index
+0 is dry, the full knob is a pure ring modulation). With osc/am off, the default, the
+hook writes nothing while its vactrol is at zero, and with the knob at zero it has
+nothing to modulate: both renders are bit-identical to the pristine plugin.
 
 With osc/timbre_mod on, the core-timbre hook adds the modulator to the carrier's fold
 amount, `clamp(timbre + r * mod, 0, 1)`, around the position of the timbre knob
 and with the mod index knob as the depth (at the full knob the fold amount swings the
-knob's whole range to either side), r the same vactrol's value. With osc/timbre_mod
-off, the default, the hook writes nothing once the vactrol is zero, and with the mod
-index knob at zero it has nothing to modulate: both renders are bit-identical to the
-pristine plugin.
+knob's whole range to either side), r the same vactrol's value, on the same curve.
+With osc/timbre_mod off, the default, the hook writes nothing while its vactrol is at
+zero, and with the mod index knob at zero it has nothing to modulate: both renders are
+bit-identical to the pristine plugin.
 
 The depth of both routes is the mod index as the plugin hands it to the oscillator, not
 the knob alone: whatever is patched into the mod index drives the AM and the timbre route
@@ -38,7 +44,7 @@ smoothing's work, on the input row that the gate zeroes in its copy or lets thro
 it is; the AM and timbre edges are the mod's vactrol crossfade, the AM ones at 44.1 and
 96 kHz as well as at the default 48 kHz. Five of the six edges
 make no step larger than the waveform's own. The sixth, timbre switched on at the full
-mod index, is a transient up to 2.44 times the waveform's own step: the vactrol rises
+mod index, is a transient up to 2.68 times the waveform's own step: the vactrol rises
 in under a millisecond, too quickly to hide the change of waveform itself. Its test
 holds the transient to what was measured, not to the click bound.
 
@@ -50,6 +56,7 @@ nothing inside the repository is written except under build/.
 """
 
 import array
+import statistics
 import struct
 import sys
 import tempfile
@@ -101,12 +108,21 @@ ROUTE_AUDIBLE = 0.05
 # against the one after the envelope's rise, for the route to be following the envelope.
 ENVELOPE_EARLY_SHARE = 0.05
 
+# ---- A route's release, read from the rendered audio -------------------------------------------
+#
+# With osc/ratio at zero the modulator stands still, and at 48 kHz it holds at about
+# -0.978 for as long as the test needs. The AM route's carrier is then the dry carrier
+# times (1 - r (1 - m)): a pure fade, and the route's depth r reads straight off the two
+# renders. At 44.1 and 96 kHz the modulator does not stand still there, so the handle
+# is 48 kHz's alone; that the curve is the same at every rate is dsp_tests.cpp's to hold.
+STILL_MODULATOR = ("--norm", "osc/ratio=0")
+
 # ---- A toggle edge in a held note -------------------------------------------------------------
 #
 # A toggle switched during a held note. The largest step between two samples is taken
 # over a window that begins EDGE_WINDOW[0] seconds before the edge and ends EDGE_WINDOW[1]
 # seconds after it: long enough to hold the whole of a rise, which is over in under a
-# millisecond, and the fast part of a release, which is below a tenth in 48 ms and steps
+# millisecond, and the fast part of a release, which is below a tenth in 73 ms and steps
 # more softly from there on.
 EDGE_WINDOW = (-0.005, 0.15)
 # When the toggle is switched: at 0.5 s, and at each of the seven 64-frame blocks after
@@ -131,19 +147,19 @@ EDGE_AUDIBLE = 1e-3
 # edge to pass for no click. Measured with the mod index at full, as a multiple of the
 # steady step: over the eight instants, and in brackets at most over 48 instants
 # spanning two cycles of the carrier. FM on 1.006 and off 0.996; AM on 0.984 to 0.995
-# [0.995], off 0.998 [0.998]; timbre off 1.098 to 1.162 [1.162]. The largest is 1.162,
+# [0.995], off 0.998 [0.998]; timbre off 1.081 to 1.162 [1.162]. The largest is 1.162,
 # so 1.25 leaves about a twelfth of headroom above it, and is still three times below a
 # click as large as the signal itself (0.4 there, against a steady step of 0.065).
 EDGE_MARGIN = 1.25
 # The bound of the one edge the click bound is not for, timbre switched on. The
 # waveform itself changes when the modulator starts sweeping the fold amount, and a
-# rise that is 63 per cent done in 0.2 ms spreads that change over about twenty samples
-# rather than hiding it. Measured as above: 2.443 at 0.5 s, 0.991 to 1.451 at the other
-# seven instants, and 2.443 is also the most over the 48. So 2.75 leaves about an eighth
-# of headroom above it. It is still well under switching outright, with no crossfade at
-# all: 0.15 to 4.40 at these eight instants (4.38 at most over the 48), where the vactrol
+# rise that is 63 per cent done in its first ten samples spreads that change rather
+# than hiding it. Measured as above: 2.683 at 0.5 s, 0.984 to 1.379 at the other
+# seven instants, and 2.683 is also the most over the 48. So 3.0 leaves about a tenth
+# of headroom above it. It is still under switching outright, with no crossfade at all:
+# 0.15 to 4.40 at these eight instants (4.38 at most over the 48), where the vactrol
 # takes the AM edges from 0.77 to 5.69 [5.94] down to under 1.
-TIMBRE_ON_MARGIN = 2.75
+TIMBRE_ON_MARGIN = 3.0
 
 
 def read_wav(wav) -> tuple[int, array.array]:
@@ -215,9 +231,11 @@ class RenderTestCase(unittest.TestCase):
         """`name` inside this test's own temporary directory: a path that does not exist yet."""
         return Path(self._scratch.name) / name
 
-    def render_modded(self, name: str, *flags: str, hooks=("voice",), rate: int = None) -> Path:
+    def render_modded(self, name: str, *flags: str, hooks=("voice",), rate: int = None,
+                      seconds: str = SECONDS) -> Path:
         """A render of the modded bundle with the mod's log on, at the host rate `rate`
-        when one is given and at the harness's default of 48 kHz otherwise.
+        when one is given and at the harness's default of 48 kHz otherwise, and
+        `seconds` long.
 
         The log proves the hooks were live: the gate is the voice hook's work, the
         AM route is the after-core hook's, the timbre route the core-timbre hook's and
@@ -228,7 +246,7 @@ class RenderTestCase(unittest.TestCase):
         """
         log = self.tmp(f"{Path(name).stem}.log")
         at_rate = ("--rate", str(rate)) if rate is not None else ()
-        wav = h.render(h.modded(), self.tmp(name), "--seconds", SECONDS, *at_rate, *flags,
+        wav = h.render(h.modded(), self.tmp(name), "--seconds", seconds, *at_rate, *flags,
                        env={"AALTO2MOD_LOG": str(log)})
         installed = log.read_text().splitlines()
         for hook in hooks:
@@ -448,22 +466,92 @@ class AmRouteTests(RenderTestCase):
 
     def test_am_toggle_edge_in_a_held_note_makes_no_click(self):
         # Both edges are the mod's own vactrol crossfade: up in under a millisecond,
-        # down to a tenth in about 50 ms and to exactly dry after about nine seconds.
-        # Neither moves the carrier by more than the larger step of the two sounds it
-        # goes between, the dry carrier and the ring-modulated one. Switched outright,
-        # with no crossfade, the same edges step up to 5.7 times that.
+        # down to a tenth in 48 ms, and bit for bit dry again about thirteen seconds
+        # after the switch. Neither moves the carrier by more than the larger step of the two
+        # sounds it goes between, the dry carrier and the ring-modulated one. Switched
+        # outright, with no crossfade, the same edges step up to 5.7 times that.
         self.assert_toggle_edge_makes_no_click("am", "osc/am", self.render_am)
 
     def test_am_toggle_edges_at_other_host_rates_make_no_click(self):
         # The same two edges at 44.1 and 96 kHz. The vactrol is tuned for the rate the
-        # plugin is running at, and is stepped at twice it, so in time it moves as it
-        # does at 48 kHz, and neither edge is more of a step there.
+        # plugin is running at, and stepped once per host sample, so in time it moves
+        # as it does at 48 kHz, and neither edge is more of a step there.
         for rate in self.OTHER_RATES:
             with self.subTest(rate=rate):
                 render_at_rate = lambda name, *flags: self.render_am(name, *flags, rate=rate)
                 self.assert_toggle_edge_makes_no_click(
                     f"am at {rate} Hz", "osc/am", render_at_rate
                 )
+
+    def test_am_release_is_the_vactrols_release(self):
+        # The route switched off in a held note releases on the plugin's own vactrol
+        # curve, on the route's depth. FM is off, so that the index knob feeds the route
+        # alone, and the modulator
+        # stands still (osc/ratio 0): the route's carrier is then the dry one times
+        # (1 - r (1 - m)), a pure fade, and its depth r reads straight off the two
+        # renders. With the default modulator, which swings from sample to sample, it
+        # could not be told from the modulator.
+        knobs = ("--norm", "osc/fm=0", *STILL_MODULATOR, "--norm", "osc/index=1")
+        off = self.render_am("modded-am-still-off.wav", *knobs, "--norm", "osc/am=0")
+        switched = self.render_am("modded-am-still-switched.wav", *knobs, "--norm", "osc/am=1",
+                                  "--norm", "osc/am=0@0.5")
+        self.assertEqual(h.stats(switched)["nonfinite"], 0)
+        rate, dry = read_wav(off)
+        _, faded = read_wav(switched)
+
+        # The plugin's output lags its oscillator by a block: the carrier the route
+        # wrote at host sample s of the switch-off's block is heard at frame s + 64.
+        switch = frames(rate, 0.5) + 64
+
+        def left(samples, first, count):
+            return samples[2 * first:2 * (first + count):2]
+
+        # What the modulator stands at, m: the ring-modulated carrier over the dry one,
+        # once the route has settled, as the median over half a second. It has to be
+        # well away from 1, or the route would have nothing to show and r nothing to
+        # read; at 48 kHz it stands at about -0.978.
+        settled = [x / d for x, d in zip(left(faded, switch - 9600, 9600 - 64),
+                                         left(dry, switch - 9600, 9600 - 64)) if abs(d) > 0.05]
+        modulator = statistics.median(settled)
+        self.assertLess(modulator, -0.9)
+        self.assertGreater(modulator, -1.05)
+        # That is a route at its full depth: before the switch-off the two renders are
+        # far apart, and the depth read at the last frame before the switch is the full
+        # knob, to the hair the vactrol rests short of it.
+        self.assertGreater(largest_difference(faded, dry, rate, 0.2, 0.45), 0.1)
+
+        # The route's depth at `frame`: from the dry carrier there, or at the last of
+        # the three frames before it where it is clear of zero, where the quotient is
+        # well defined. The depth moves by a fifth of a per cent a frame at its
+        # quickest, so that is within the tolerance below.
+        def depth_at(frame: float) -> float:
+            for back in range(4):
+                carrier = dry[2 * (frame - back)]
+                if abs(carrier) > 0.005:
+                    return (1 - faded[2 * (frame - back)] / carrier) / (1 - modulator)
+            self.fail(f"the dry carrier is at zero around frame {frame}")
+
+        self.assertAlmostEqual(depth_at(frames(rate, 0.5) - 1), 1.0, delta=0.002)
+
+        # What the plugin's own vactrol stands at after n host samples of a release
+        # from the full depth, on a depth of 0…1: its block form called in its pristine
+        # binary (dsp_tests.cpp has the table). The ends of the six core calls after the
+        # switch-off, 32 host samples each ...
+        for call, vactrol in ((1, 0.938105345), (2, 0.880041897), (3, 0.825571954),
+                              (4, 0.774473608), (5, 0.726537883), (6, 0.681569159)):
+            self.assertAlmostEqual(depth_at(switch + 32 * call - 1), vactrol,
+                                   delta=0.01 * vactrol, msg=f"core call {call}")
+        # ... and the ends of blocks down the tail: 10.7 ms, 25.3 ms, 33.3 ms, 73.3 ms,
+        # 134.7 ms and 449.3 ms after the switch-off.
+        for block, vactrol in ((7, 0.375962585), (18, 0.181805432), (24, 0.141520992),
+                               (54, 0.0663347542), (100, 0.0357593447), (336, 0.00930956285)):
+            self.assertAlmostEqual(depth_at(switch + 64 * (block + 1) - 1), vactrol,
+                                   delta=0.01 * vactrol, msg=f"block {block}")
+
+        # So it is the plugin's release, slow and slowing: half the depth is gone 8 ms
+        # after the switch-off, and a tenth is left at 48 ms.
+        self.assertAlmostEqual(depth_at(switch + 64 * 6 - 1), 0.465695918, delta=0.005)
+        self.assertAlmostEqual(depth_at(switch + 64 * 37 - 1), 0.0977212861, delta=0.001)
 
     def test_am_route_follows_the_mod_index_as_patched(self):
         # The depth of the route is the mod index as the plugin hands it to the
@@ -528,20 +616,21 @@ class TimbreRouteTests(RenderTestCase):
 
     def test_timbre_toggle_off_in_a_held_note_makes_no_click(self):
         # The off edge is the mod's own vactrol release, as the AM one: the sweep is
-        # back toward the knob's position in a few tens of milliseconds, and exactly
-        # there about nine seconds after the switch. The reference is the larger step
-        # of the two sounds the release goes between.
+        # back toward the knob's position in a few tens of milliseconds, and bit for
+        # bit there again about fifteen seconds after the switch, the knob being at
+        # the bottom of its range by default. The reference is the larger step of the
+        # two sounds the release goes between.
         self.assert_toggle_edge_makes_no_click("timbre", "osc/timbre_mod", self.render_timbre,
                                                directions=(self.EDGE_OFF,))
 
     def test_timbre_toggle_on_in_a_held_note_is_a_bounded_transient(self):
-        # The on edge is the vactrol's rise, 63 per cent of it in 0.2 ms. That hides a
-        # crossfade of one waveform into another, as with AM, but not a change of the
-        # waveform itself: at the full mod index the fold amount starts following the
-        # modulator, and the step of that is left at up to 2.443 times the waveform's
-        # own. What this pins is that the rise is the plugin's and is there: the
-        # transient stays within TIMBRE_ON_MARGIN, where switching outright reads up to
-        # 4.40.
+        # The on edge is the vactrol's rise, 63 per cent of it in its first ten
+        # samples. That hides a crossfade of one waveform into another, as with AM, but
+        # not a change of the waveform itself: at the full mod index the fold amount
+        # starts following the modulator, and the step of that is left at up to 2.683
+        # times the waveform's own. What this pins is that the rise is the plugin's and
+        # is there: the transient stays within TIMBRE_ON_MARGIN, where switching
+        # outright reads up to 4.40.
         self.assert_toggle_edge("timbre", "osc/timbre_mod", self.render_timbre, (self.EDGE_ON,),
                                 TIMBRE_ON_MARGIN,
                                 "is a larger transient than the vactrol's rise leaves")
@@ -560,6 +649,82 @@ class TimbreRouteTests(RenderTestCase):
         amplitude_a = h.tone(a, self.THIRD_HARMONIC_HZ)["amplitude"]
         amplitude_b = h.tone(b, self.THIRD_HARMONIC_HZ)["amplitude"]
         self.assertGreater(amplitude_b, 2 * amplitude_a)
+
+
+class RouteTailTests(RenderTestCase):
+    """What is left of a route long after it was switched off in a held note.
+
+    The plugin's vactrol has no cut-off, and neither has a route's: after the fall of
+    its first tens of milliseconds its depth tails off for seconds, and never comes
+    back to exactly zero. The route goes on writing all the while, and its writes stop
+    reaching the output once they are under a bit of it: from then on its render is the
+    one with the route off, bit for bit. Measured at 48 kHz with FM off and the mod
+    index full, the switch-off at 0.5 s; the residuals are under the dry sound's peak.
+    """
+
+    # Long enough for the last of the two routes to be bit for bit dry again: the last
+    # frame that differs is 15.0 s after the switch-off, 15.5 s into the render.
+    LONG_SECONDS = "16"
+    # Every 49th frame is looked at for the residual of a second: the tail is smooth,
+    # and a whole second is 96,000 samples.
+    STRIDE = 98
+
+    def assert_tail(self, route: str, render, dry_again_from: float, residual_under) -> None:
+        """`render` renders the modded plugin with the hook of `route` proven live.
+        `dry_again_from` is the second from which the render with `route` switched off
+        at 0.5 s is the render with it off, bit for bit. `residual_under` holds, for
+        windows of a second, how far under the dry sound's peak the larger of the two
+        renders' difference is."""
+        knobs = ("--norm", "osc/fm=0", "--norm", "osc/index=1")
+        off = render("tail-off.wav", *knobs, "--norm", f"{route}=0")
+        switched = render("tail-switched.wav", *knobs, "--norm", f"{route}=1",
+                          "--norm", f"{route}=0@0.5")
+        rate, dry = read_wav(off)
+        _, tail = read_wav(switched)
+
+        # From `dry_again_from` on, the two renders are the same, bit for bit.
+        first = 2 * frames(rate, dry_again_from)
+        self.assertEqual(tail[first:], dry[first:])
+
+        # Before that, what is left of the route is far under the sound, and sinking.
+        peak = h.stats(off)["peak"]
+        self.assertGreater(peak, 0.1)
+        for start, end, under in residual_under:
+            lo, hi = 2 * frames(rate, start), 2 * frames(rate, end)
+            residual = max(abs(x - y) for x, y in zip(dry[lo:hi:self.STRIDE], tail[lo:hi:self.STRIDE]))
+            self.assertLess(residual, peak * 10 ** (-under / 20), f"{route}, {start} to {end} s")
+
+        # And the route was on before the switch: the two renders were far apart.
+        self.assertGreater(largest_difference(tail, dry, rate, 0.2, 0.45), 0.1)
+
+    def test_am_is_dry_again_thirteen_seconds_after_the_switch_off(self):
+        # Measured: the residual is 36 dB under the sound in the second after the
+        # switch-off, 69 dB under in the fifth and 110 dB under in the tenth, where it
+        # has nearly stopped sinking; the last frame that differs is 12.6 s after the
+        # switch, 13.1 s into the render.
+        self.assert_tail(
+            "osc/am",
+            lambda name, *flags: self.render_modded(
+                name, *flags, seconds=self.LONG_SECONDS, hooks=("voice", "after-core")),
+            dry_again_from=13.2,
+            residual_under=((1, 2, 30), (4, 5, 60), (9, 10, 100)),
+        )
+
+    def test_timbre_is_dry_again_fifteen_seconds_after_the_switch_off(self):
+        # The timbre knob at the bottom of its range, its default, where the waveshaper
+        # is at its most sensitive to the fold amount: the pristine plugin's output
+        # moves by about four times a timbre of 0.001. So this tail is the louder of the
+        # two. Measured: 17 dB under the sound in the second after the switch-off, 49 dB
+        # under in the fifth and 91 dB under in the tenth; the last frame that differs
+        # is 15.0 s after the switch.
+        self.assert_tail(
+            "osc/timbre_mod",
+            lambda name, *flags: self.render_modded(
+                name, *flags, seconds=self.LONG_SECONDS,
+                hooks=("voice", "timbre", "timbre-meter")),
+            dry_again_from=15.6,
+            residual_under=((1, 2, 12), (4, 5, 40), (9, 10, 80)),
+        )
 
 
 if __name__ == "__main__":

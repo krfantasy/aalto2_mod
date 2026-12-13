@@ -9,6 +9,7 @@
 // their numbers live in aalto_build.hpp (namespace b203).
 
 #include "aalto_build.hpp"
+#include "dsp.hpp"
 #include "hooks.hpp"
 
 #include <cstddef>
@@ -90,10 +91,10 @@ inline Vec2::Vec2(float px, float py)
 inline Vec2::Vec2(const Vec2&) = default;
 
 // The plugin calls, with the signatures of the address table. A Path result or
-// argument is by value (memory at the call level); initializer_list arguments are
-// lowered by this toolchain as {data, count} — by value for valueFromFloats, through
-// a pointer for propertyTreeCtor — the same two-word form the plugin's own call
-// sites and callees use.
+// argument is by value (memory at the call level), and a VactrolBlock result arrives
+// through the hidden x8; initializer_list arguments are lowered by this toolchain as
+// {data, count} — by value for valueFromFloats, through a pointer for
+// propertyTreeCtor — the same two-word form the plugin's own call sites and callees use.
 struct Api {
     Path (*runtimePath)(const char*);
     void (*valueFromCString)(Value*, const char*);
@@ -110,9 +111,10 @@ struct Api {
     void (*addControlLabel)(void* view, const char* text, float size, Vec2, const char* color);
     // The vactrol the plugin smooths its oscillator's mod signals with, run by the
     // plugin's own code on an aalto2mod::Vactrol (dsp.hpp): calcCoeffs tunes one for a
-    // sample rate, process steps it once per core sample on the audio thread.
+    // sample rate, and the block form steps it over the 64 samples of a row at once, as
+    // the oscillator steps its own two, once per voice block.
     void (*vactrolCalcCoeffs)(void* self);
-    float (*vactrolProcess)(void* self, float x);
+    VactrolBlock (*vactrolProcessBlock)(void* self, const float* x);
 };
 
 // The same 64-bit FNV-1a of each '/'-separated segment as ml::runtimePath, without
@@ -180,8 +182,9 @@ inline const Api& pluginApi()
             reinterpret_cast<decltype(table.addControlLabel)>(base + b203::kFnAddControlLabel);
         table.vactrolCalcCoeffs =
             reinterpret_cast<decltype(table.vactrolCalcCoeffs)>(base + b203::kFnVactrolCalcCoeffs);
-        table.vactrolProcess =
-            reinterpret_cast<decltype(table.vactrolProcess)>(base + b203::kFnVactrolProcess);
+        table.vactrolProcessBlock = reinterpret_cast<decltype(table.vactrolProcessBlock)>(
+            base + b203::kFnVactrolProcessBlock
+        );
         return table;
     }();
     return api;

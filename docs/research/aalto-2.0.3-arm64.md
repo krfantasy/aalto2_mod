@@ -92,7 +92,7 @@ pointers, so that code built on them can be tested against a fake.
 | `kFnAddControlLabel` | `0x59418` | `AaltoSynthView::addControlLabel(char const*, float, ml::Vec2, char const*)` |
 | `kFnOperatorNew` | `0x2cc194` | no function: entry 141 of `__stubs`, the lazy-binding stub for `__Znwm`, which is `operator new(unsigned long)` |
 | `kFnVactrolCalcCoeffs` | `0x166d3c` | `ml::Vactrol::calcCoeffs()` |
-| `kFnVactrolProcess` | `0x166e14` | `ml::Vactrol::process(float)` |
+| `kFnVactrolProcessBlock` | `0x166e80` | `ml::Vactrol::operator()(ml::SignalBlockArrayBase<float, -1> const&)` |
 
 Arguments follow the Apple arm64 convention:
 
@@ -103,9 +103,14 @@ Arguments follow the Apple arm64 convention:
   `w3` count.
 - `AaltoSynthView::addControlLabel(const char* text, float size, ml::Vec2 pos,
   const char* color)` takes `x0` view, `x1` text, `s0` size, `x2` `Vec2*` and `x3` color.
-- `ml::Vactrol::calcCoeffs()` takes `x0` = the object. `ml::Vactrol::process(float)` takes
-  `x0` = the object and `s0` = the sample, and returns the new value in `s0`
-  ("ml::Vactrol").
+- `ml::Vactrol::calcCoeffs()` takes `x0` = the object. Its block form,
+  `ml::Vactrol::operator()(const ml::SignalBlockArrayBase<float>&)`, takes `x0` = the
+  object and `x1` = the 64 input floats, and returns 64 floats, 256 bytes, through the
+  hidden pointer in `x8`. It writes them with 16-byte stores, so that address has to be
+  16 bytes aligned; the function-pointer type returns them by value as a struct of 64
+  floats, which makes clang pass the address of a 16-aligned temporary in `x8`
+  ("ml::Vactrol"). `ml::Vactrol::process(float)`, `x0` = the object and `s0` = the
+  sample, is in the slice but is called from nowhere in it.
 
 A stock use of `kFnOperatorNew` is at `0x6bdd8` in `add_unique<SVGImage, …>`:
 `mov w0, #0x218` then `bl 0x2cc194`.
@@ -126,8 +131,8 @@ constructor and `ml::runtimePath`.
 - `ml::Vec2` is 24 bytes and polymorphic: a vptr at 0, then `x` at 8 and `y` at 12, then
   eight bytes `addControlLabel` does not read. The vptr is `__ZTVN2ml4Vec2E` (0x486e48)
   two header words in, 0x486e58.
-- `ml::Vactrol` is 32 bytes, eight floats. The plugin's constructor, `calcCoeffs` and
-  `process` show the offsets; see "ml::Vactrol".
+- `ml::Vactrol` is 32 bytes, eight floats. The plugin's constructor, `calcCoeffs` and the
+  step inlined in the block form show the offsets; see "ml::Vactrol".
 
 Path segment hashes. `ml::Path` hashes every `/`-separated segment with 64-bit FNV-1a
 (offset basis `0xcbf29ce484222325`, prime `0x100000001b3`, over the segment's bytes alone),
@@ -537,8 +542,11 @@ they never ran: the sound with `timbre` on was the sound with it off, bit for bi
 the timbre pair stayed at the knob's 0 … 0 while the plugin's own needle swept. Now the
 voice hook keeps a copy of the plugin's row in the oscillator's entry before the FM gate
 can zero the row of the block the oscillator is called with (`keepIndexRow` in
-`mod/src/osc_state.cpp`), and each route reads its half of that copy, sample by sample,
-in its core hook, no deeper than at 11 (`depthFromIndex` in `mod/src/dsp.cpp`).
+`mod/src/osc_state.cpp`), and each route's hook steps the route's own vactrol through
+the plugin's block form over that copy read as the route's mod depth, 0 … 1, once per
+voice block, and crossfades by what it wrote for the half of the copy the core call
+before it is about to consume (`stepRouteVactrol` and `depthFromIndex` in
+`mod/src/dsp.cpp`, "ml::Vactrol").
 
 ## The modulation meter
 
@@ -670,10 +678,21 @@ The constants are in `mod/src/aalto_build.hpp` ("The modulation meter of a voice
 ## ml::Vactrol
 
 The smoother of the mod's AM and timbre routes is this class, run by the plugin's own
-code. Each route keeps a `ml::Vactrol`, laid out as the plugin's (`aalto2mod::Vactrol`
-in `mod/src/dsp.hpp`), steps it by the plugin's `process`, and tunes it by the plugin's
-`calcCoeffs` (`tuneVactrols` in `mod/src/osc_state.cpp`). Read on the thin slice and
-measured in the harness on 2026-12-11.
+code, the way the plugin runs the one that smooths its FM depth. Each route keeps a
+`ml::Vactrol`, laid out as the plugin's (`aalto2mod::Vactrol` in `mod/src/dsp.hpp`),
+tunes it by the plugin's `calcCoeffs` for the host's rate (`tuneVactrols` in
+`mod/src/osc_state.cpp`) and steps it, once per voice block over the whole index row,
+through the plugin's block form (`stepRouteVactrol` in `mod/src/dsp.cpp`, from the
+route's own hook in `mod/src/core_hooks.cpp`). What the row is to a route is what it
+always was, the route's mod depth, 0 … 1: the mod takes from the plugin how the vactrol
+is run, not what it is fed.
+
+Read from scratch on 2026-12-13 with REA on the pristine arm64 slice, its SHA-256
+`b8bfe203…9b04`, and measured in the running plugin the same day. An earlier reading,
+of 2026-12-11, had the class itself the same, instruction for instruction. It did not
+trace the path the oscillator puts its two on, but took that from measurements, and it
+described a use of the class by the mod that was wrong. The path is traced below, the
+mod follows it in how it runs its own, and the correction is at the end of the section.
 
 **The object.** 32 bytes, eight floats:
 
@@ -686,30 +705,35 @@ measured in the harness on 2026-12-11.
 | `+0x10` | `coefScale` | `calcCoeffs` | the release's, in the dark |
 | `+0x14` | `level` | `calcCoeffs` | 0.5, where the release begins to slow |
 | `+0x18` | `two` | `calcCoeffs` | 2.0 |
-| `+0x1c` | `y` | `process` | the value |
+| `+0x1c` | `y` | the step | the value |
 
 **The functions.**
 
 | Address | As the symbol table names it |
 |---|---|
-| `0x166d0c`, `0x166d20` | `ml::Vactrol::Vactrol()`: `C2` and `C1`, one folded pair |
-| `0x166d34`, `0x166d38` | `ml::Vactrol::~Vactrol()`, likewise: a `ret` |
+| `0x166d0c` | `ml::Vactrol::Vactrol()`, `C2` |
+| `0x166d20` | `ml::Vactrol::Vactrol()`, `C1`: the same three stores, at an address of its own |
+| `0x166d34`, `0x166d38` | `ml::Vactrol::~Vactrol()`, `D2` and `D1`: a `ret` |
 | `0x166d3c` | `ml::Vactrol::calcCoeffs()` |
 | `0x166e0c` | `ml::Vactrol::clear()` |
 | `0x166e14` | `ml::Vactrol::process(float)` |
 | `0x166e80` | `ml::Vactrol::operator()(ml::SignalBlockArrayBase<float, -1> const&)` |
 
-- The constructor is three stores, each the same in both of its symbols: `stp xzr, xzr,
+- The constructor is three stores, the same in both of its symbols: `stp xzr, xzr,
   [x0, #0x8]`, which zeroes `coefUp` to `level`; `str xzr, [x0, #0x18]`, which zeroes
   `two` and `y`; and `mov w8, #0x3f800000; str w8, [x0]`, which stores 1.0 in
-  `rateScale`. It does not write `oneOverRate`. `clear` is `str wzr, [x0, #0x1c]`.
+  `rateScale`. It does not write `oneOverRate`.
+- `clear` is `str wzr, [x0, #0x1c]`: the value alone. `AaltoOscillator::clear()`
+  (`0x1764b0`) writes its object up to `+0xdc` and nothing from `+0xe0` on, so an
+  oscillator that is cleared keeps both its vactrols' values; the synthesizer clears
+  every voice's oscillator right after tuning it (`bl 0x1764b0` at `0x1e3dc`).
 - `calcCoeffs` reads `rateScale` and `oneOverRate`, calls `sinf` three times, and writes
   the three coefficients, `level` and `two`; no other member. With `r` for `rateScale`
   and `w` for `oneOverRate`:
 
   ```
   coefUp    = sinf(2pi · (0.16 / (1e-4 + 1e-4 · r)) · w)
-  coefDown  = sinf(2pi · (0.16 / (0.01 + 5e-4 · r)) · w)
+  coefDown  = sinf(2pi · (0.16 / (5e-4 + 0.01 · r)) · w)
   coefScale = sinf(2pi · (0.16 / (r + 0.05)) · w)
   level = 0.5, two = 2.0
   ```
@@ -719,10 +743,12 @@ measured in the harness on 2026-12-11.
   then `mov s0, v0[1]; bl 0x2cc6f8` for the release at `0x166d98`–`0x166d9c` and the
   same for the rise at `0x166da4`–`0x166da8`, and `str d0, [x19, #0x8]`. The constants:
   `{1e-4, 0.01}` at `0x3fa6b0`, `{1e-4, 5e-4}` at `0x3fa6b8`, `{0.5, 2.0}` at
-  `0x3fa6c0`; `0x3e23d70a` is 0.16, `0x3d4ccccd` 0.05 and `0x40c90fdb` 2π. `0x2cc6f8`
-  is a `__stubs` entry whose lazy pointer at `0x4a1820` binds `libSystem/_sinf`. At
-  `rateScale` 1 the three cutoffs are 800 Hz, 15.2 Hz and 0.152 Hz.
-- `process` reads the rates and `y`, and writes `y`:
+  `0x3fa6c0`, stored by `stur d0, [x19, #0x14]` at `0x166df4`; `0x3e23d70a` is 0.16,
+  `0x3d4ccccd` 0.05 and `0x40c90fdb` 2π. `0x2cc6f8` is a `__stubs` entry whose lazy
+  pointer at `0x4a1820` binds `libSystem/_sinf`. At `rateScale` 1 the three cutoffs
+  are 800 Hz, 15.2 Hz and 0.152 Hz.
+- The step, one sample, in `process` and, inlined, at each turn of the block form's
+  loop:
 
   ```
   d    = x - y
@@ -733,47 +759,114 @@ measured in the harness on 2026-12-11.
   y    = k · d + y
   ```
 
-  In that order: `fsub s0, s0, s1` and `fcmp s0, #0.0`, `fcsel s4, s4, s3, mi` for
-  `dir`; `fsub s5, s5, s1`, `fmul s2, s5, s2`, `fcmp s2, s3; fcsel s5, s3, s2, gt` and
-  `fcmp s2, #0.0; movi d2, #0; fcsel s2, s2, s5, mi` for `dark` (`movi d2` zeroes `s2`
-  alone: `s3` is the low half of another register, and is still 1.0); `fmul s2, s6, s2`
-  and `fmadd s2, s6, s5, s2` for `fall`; `fmadd s2, s5, s2, s3` and `fmul s2, s2, s3`
-  for `k`; `fmadd s0, s2, s0, s1; str s0, [x0, #0x1c]`. The three `fmadd` fuse.
-- `operator()` is `process` 64 times over a block: it zeroes the 256 bytes of the result
-  it returns through `x8`, then loops `x9` from 0 to `0xfc` by 4, each time reading
-  `[x1, x9]`, taking the same step with the coefficients loaded once, storing `y` and
-  the output sample (`0x166ec4`–`0x166f20`).
-- Who calls what, in the whole binary: `calcCoeffs` from one place, the end of
-  `AaltoOscillator::setSampleRate`; `operator()` from two, both in
-  `AaltoOscillator::operator()`; `process` and `clear` from nowhere. The oscillator runs
-  the block form. The mod calls `process`, a route having one value a sample to step.
+  A rise always takes `coefUp`. A fall is `coefDown` while `y` is at or above `level`,
+  0.5, `coefScale` at or below zero, and a blend between. **The bend is at 0.5 in the
+  vactrol's own units, whatever they are**: fed the index row, 0 … 20, it is where the
+  release begins to slow. In `process` (`0x166e14`–`0x166e7c`): `fsub s0, s0, s1` and
+  `fcmp s0, #0.0`, `fcsel s4, s4, s3, mi` for `dir`; `fsub s5, s5, s1`, `fmul s2, s5,
+  s2`, `fcmp s2, s3; fcsel s5, s3, s2, gt` and `fcmp s2, #0.0; movi d2, #0; fcsel s2,
+  s2, s5, mi` for `dark` (`movi d2` zeroes `s2` alone: `s3` is the low half of another
+  register, and is still 1.0); `fmul s2, s6, s2` and `fmadd s2, s6, s5, s2` for `fall`;
+  `fmadd s2, s5, s2, s3` and `fmul s2, s2, s3` for `k`; `fmadd s0, s2, s0, s1; str
+  s0, [x0, #0x1c]`. The three `fmadd` fuse.
+- `process(float)` is dead code in this build: nothing in the slice branches to it or
+  takes its address (the table below). It is the step in its clearest form, and the two
+  were compared: called both by address in the pristine binary, the block form returns
+  what 64 calls of `process` return, bit for bit, and leaves the object the same, over
+  384 values (a row of 11 from zero, a ramp to 20, zeros from 11, two mixed rows, and
+  zeros from a denormal).
+- The block form takes `x0` = the object and `x1` = the 64 input floats, and returns 64
+  floats, 256 bytes, through the hidden pointer in `x8`. It zeroes them with eight
+  `stp q0, q0` stores (`0x166e88`–`0x166ea4`), so that address has to be 16 bytes
+  aligned; it loads the coefficients once (`0x166ea8`–`0x166ec0`); and it loops `x9`
+  from 0 to `0xfc` by 4 (`0x166ec4`–`0x166f20`), each time reading `[x1, x9]`, taking
+  the step, and storing `y` to the object (`0x166f10`) and the output sample to
+  `[x8, x9]` (`0x166f14`). So the output is `y` after each step, the first sample
+  being one step into the row.
+- Who reaches what, over the whole of `__text` (`0x5f78`, `0x2c5b80` bytes): every `b`
+  and `bl` to it, every `adrp`+`add` that makes its address, and every 4- or 8-byte
+  literal of it in the slice. The only literals are the symbol table's, outside
+  `__text`.
+
+  | Function | Branches to it | Address-takings |
+  |---|---|---|
+  | the constructor `C2`, `0x166d0c` | none | none |
+  | the constructor `C1`, `0x166d20` | 2: `0x33778` and `0x33780`, both in the oscillator's constructor | none |
+  | `calcCoeffs` | 2: `bl` at `0x17648c` and a tail `b` at `0x1764ac`, both in `AaltoOscillator::setSampleRate` | none |
+  | `clear` | none | none |
+  | `process` | none | none |
+  | the block form | 2: `0x177f70` and `0x178160`, both in `AaltoOscillator::operator()` | none |
+  | `AaltoOscillator::setSampleRate`, `0x176370` | 1: `0x1e3d4` | none |
+  | `AaltoOscillator::clear`, `0x1764b0` | 1: `0x1e3dc` | none |
+  | `AaltoOscillator::operator()`, `0x177dfc` | 1: `0x27c20` | none |
+
+  The oscillator is the only code that reaches any of these by a call, and only at
+  the places named.
 - `ml::VactrolGR` (`0x168c10` on) is the gate's: `AaltoGate::setSampleRate` (`0x17155c`)
   sets its decay and its attack floor (`0x171620`, `0x171630`) and `AaltoGate::operator()`
   (`0x17181c`) steps it (`0x171a6c`). The mod does not use it.
 
-**How the plugin uses the two in an oscillator.**
+**The path the oscillator puts its two on.** In `aalto::AaltoOscillator`, `AaltoSynth`
+constructing and tuning it:
 
-- `AaltoSynth::setSampleRate(double)` (`0x1df50`) keeps the rate it is given as a float
-  (`fcvt s8, d0` at `0x1df7c`) and hands that same `s8` to the LFO, the two envelopes,
-  the oscillator (`fmov s0, s8; bl 0x176370` at `0x1e3d0`–`0x1e3d4`) and the gate of
-  every voice. So the oscillator is told the host's rate.
-- `AaltoOscillator::setSampleRate(float)` (`0x176370`) makes `s10 = 1 / sr` (`fdiv s10,
-  s11, s0` at `0x1763a8`), stores it at `+0xe4` and calls `calcCoeffs` on the vactrol at
-  `+0xe0` (`0x176484`, `0x17648c`), then stores it at `+0x104` and tail-calls
-  `calcCoeffs` on the one at `+0x100` (`0x176490`, `0x1764ac`). It also keeps `sr` at
-  `+0x120`.
-- `AaltoOscillator::operator()` runs each over one row of the block it is called with,
-  once per voice block ("Structures"): the second over row 4, the first over row 3. The
-  block holds 64 host samples to a row, so each vactrol takes one step per host sample.
-  The first one's output is clamped at zero from below: a chain of `fmax.4s vN, vN, v0`
-  from `0x1786c8`, with `v0` zeroed by `movi.2d v0, #0` at `0x178528`. The second one's
-  is read in pairs from `0x17920c` on.
-- Which input of `processCore` each reaches was measured, not traced through the
-  11,152 bytes of `operator()`. The mod's FM gate hands the oscillator its row 3 zeroed
-  or whole, and `in7` follows this vactrol's curve from the next sample on, so the first
-  smooths the index row into `in7`, the FM depth. `in2` carries the timbre knob position
-  (`docs/probe-results.md`) and is held in pairs like `in7`, so the second smooths row 4
-  into it.
+1. **Where.** Its constructor (`0x336a4`) constructs one at `this + 0xe0` and one at
+   `this + 0x100` (`bl 0x166d20` at `0x33778` and `0x33780`).
+2. **Tuning.** `AaltoSynth::setSampleRate(double)` (`0x1df50`) keeps the rate it is
+   given as a float (`fcvt s8, d0` at `0x1df7c`) and hands that same `s8` to the LFO,
+   the two envelopes and the oscillator of every voice (`fmov s0, s8` at `0x1e378`,
+   `0x1e3b8`, `0x1e3c4` and `0x1e3d0`, the last followed by `bl 0x176370` at
+   `0x1e3d4`). So the oscillator is told the host's rate.
+   `AaltoOscillator::setSampleRate(float)` (`0x176370`) makes `s10 = 1 / sr` (`fdiv
+   s10, s11, s0` at `0x1763a8`), stores it at `+0xe4` and calls `calcCoeffs` on the
+   vactrol at `+0xe0` (`0x176484`, `0x17648c`), then stores it at `+0x104` and
+   tail-calls `calcCoeffs` on the one at `+0x100` (`0x176490`, `0x1764ac`). It also
+   keeps `sr` at `+0x120`. So each is tuned for the host's rate and for nothing else;
+   `rateScale` stays at 1.
+3. **What they are fed.** `AaltoSynth::processVoice` writes row 3, the index, into the
+   oscillator's input block at `sp + 0x2040`…`0x213f`, held between 0 and 20 (`fmov.4s
+   v25, #20.0` at `0x27744`, the `fmax`/`fmin` pairs from `0x27748`, the stores
+   `0x277c4`–`0x27800`), and row 4, the timbre, at `sp + 0x2140`.
+   These are the knob's units: the index row reads 11 at the full knob, and as much as
+   20 from a cord ("The patcher").
+4. **When they run.** `AaltoOscillator::operator()` (`0x177dfc`) is called once per
+   voice block of 64 host samples (`0x27c20`), and before its first call of
+   `processCore` it runs each vactrol once over a whole row, through the block form:
+   the timbre row, bytes `0x400`…`0x4ff` of the block, is copied to `sp + 0x1e60`
+   (`0x177f38`–`0x177f54`) and given to the vactrol at `this + 0x100`, its result at
+   `sp + 0x1b60` (`0x177f58`–`0x177f70`); the index row, bytes `0x300`…`0x3ff`, is
+   copied to the same place (`0x1780e4`–`0x178140`) and given to the one at
+   `this + 0xe0`, its result at `sp + 0x1960` (`0x178144`–`0x178160`). So a vactrol
+   takes 64 steps to a voice block, one per host sample, on the row as it stands, with
+   nothing done to it on the way.
+5. **What is made of the index one's output.** The 64 values at `sp + 0x1960` are held
+   at zero from below (`fmax` with `v0`, zeroed at `0x178528`; `0x1786c8`–`0x178760`)
+   and at a ceiling from above (`fmin` with `v25`, set to 11.0 at `0x1787a0`;
+   `0x1787c8`–`0x1787f8`). The ceiling is made from `0x178524` to `0x1787c4` as
+   `(F − m) / f` held between 0 and 11, with the 11 from `fmov v25, #11.0` at
+   `0x1787a0`: `F` is one lane of a row, splatted (`dup v1, v0[0]` at `0x178524`);
+   `m` and `f` are two rows made just before from the block's pitch rows, at
+   `sp + 0x4e0`…`0x5df` and `sp + 0x660`…`0x75f`, the pitch increments being clamped
+   on the way (`0x178338`–`0x178520`, to bounds that are multiples of 1/sr). Which
+   lanes are paired with which was not followed; what matters here is the 11: the
+   oscillator's FM depth never passes the full knob. From there to `in7` is the rest
+   of `operator()` (`0x178800` on: the shaper's tables, not followed sample by
+   sample); measured with the probe ("The patcher"), with the row standing at 20 and
+   the carrier at 220 Hz, `in7` is 11 times `in1`, the pitch increment, and it is held
+   for two core samples.
+6. **What is made of the timbre one's output.** The 64 values at `sp + 0x1b60` are
+   read in pairs (`ld1r {vN.2s}`, `x19 = sp + 0x1b60` at `0x179200`–`0x179204`) and
+   stored into `in2` at `sp + 0x1260` (from `str q16, [sp, #0x1260]` at `0x17942c` and
+   `str d18, [sp, #0x1268]` at `0x179444` on): nothing but loads and stores on the way,
+   so no clamp, and each value held for two core samples.
+7. **The core calls.** `processCore` is called at `0x17a668` (the after-core site
+   follows it) and a second time through `tbnz w24, #0, 0x178f40` at `0x17a6dc`: two
+   core calls to a voice block, 32 host samples each, after both vactrols have run.
+
+In short: tuned for the host's rate, stepped once per host sample over the whole row,
+fed the row in the knob's units, and read back as the depth in the same units. For the
+index one nothing cuts the output off at the bottom, and the only ceiling is the full
+knob.
+
 - For the index knob the vactrol is the second of two smoothings. Measured with FM on,
   so that the gate is open and the oscillator gets the plugin's own row: when the knob
   moves, `processVoice` moves row 3 to the new value along a straight line in 24 ms,
@@ -785,8 +878,10 @@ measured in the harness on 2026-12-11.
   the index knob and `in7` at full, for the eight blocks watched. What the mod's FM
   toggle lets the oscillator hear is the vactrol alone, letting a step down.
 
-**Measured in the harness.** The oscillator's own first vactrol, read from the running
-plugin at `+0xe4` to `+0xf0`; its second is the same:
+**Measured.** The oscillator's own first vactrol, read from the running plugin at
+`+0xe4` to `+0xf0`; its second is the same. A float transcription of `calcCoeffs`
+(`fakeVactrolCalcCoeffs` in `mod/tests/fake_api.hpp`) returns every value of the table
+bit for bit, and the transcription of the step the tables after it.
 
 | Host | `oneOverRate` | `coefUp` | `coefDown` | `coefScale` |
 |---|---|---|---|---|
@@ -794,36 +889,111 @@ plugin at `+0xe4` to `+0xf0`; its second is the same:
 | 48 kHz | 2.08333331e-05 | 0.104528464 | 0.00199466082 | 1.99466213e-05 |
 | 96 kHz | 1.04166666e-05 | 0.0523359589 | 0.000997330993 | 9.97331063e-06 |
 
-The plugin's own `process`, called through the mod's call table from inside the running
-plugin, on a vactrol tuned as the oscillator's own for 48 kHz. One step:
+The block form on a row of one value, the times those of the 48 kHz tuning, 48,000
+steps a second; at any other rate the same steps are the same time, since the
+coefficients come from the rate. It is the same code and the same tuning on two inputs:
+the index as it stands, which is what the oscillator's vactrol is fed, and the mod
+depth, 0 … 1, which is what a route's is fed. The second tables are those the unit
+tests hold (`mod/tests/dsp_tests.cpp`).
 
-| from `y` | toward `x` | returns |
-|---|---|---|
-| 1 | 0 | 0.998005331 |
-| 0.5 | 0 | 0.499002665 |
-| 0.25 | 0 | 0.24974817 |
-| 0.05 | 0 | 0.0499891303 |
-| 0.01 | 0 | 0.00999940559 |
-| 0 | 1 | 0.104528464 |
-| 0.5 | 0.75 | 0.526132107 |
-| 0.75 | 0.25 | 0.749002695 |
+In the oscillator's units, fed the index row as it stands. A rise from zero toward the
+full knob, 11, the sample counted from one:
 
-The same, step after step: from 1 toward 0, and from 0 toward 1:
+| Sample | Time | Value | Of the full knob |
+|---|---|---|---|
+| 1 | 0.02 ms | 1.14981306 | 10 % |
+| 10 | 0.21 ms | 7.35321188 | 67 % |
+| 20 | 0.42 ms | 9.79099369 | 89 % |
+| 21 | 0.44 ms | 9.91736889 | 90 % |
+| 42 | 0.88 ms | 10.893446 | 99 % |
+| 64 | 1.33 ms | 10.9906092 | 99.9 % |
+| 128 | 2.67 ms | 10.9999914 | |
+| 133 | 2.77 ms | 10.9999962 | where it comes to rest |
 
-| Steps | falling | rising |
-|---|---|---|
-| 1 | 0.998005331 | 0.104528464 |
-| 2 | 0.996014655 | 0.198130727 |
-| 10 | 0.980231524 | 0.66847378 |
-| 21 | | 0.901579082 |
-| 42 | | 0.990313292 |
-| 64 | 0.880042076 | 0.999146283 |
-| 128 | 0.774473727 | 0.999999285 |
-| 348 | 0.499156803 | |
-| 2,312 | 0.0999937728 | |
-| 20,336 | 0.00999978278 | |
-| 90,086 | 0.0010000011 | |
-| 427,348 | 9.99990789e-07 | |
+A release from there toward zero, the last sample of each block, a block being 1.33 ms:
+
+| Block | Time | Value | Under the full knob |
+|---|---|---|---|
+| 0 | 1.33 ms | 9.68045902 | 1.1 dB |
+| 10 | 14.7 ms | 2.69730186 | 12.2 dB |
+| 18 | 25.3 ms | 0.970411777 | 21.1 dB |
+| 24 | 33.3 ms | 0.453001499 | 27.7 dB |
+| 40 | 54.7 ms | 0.157651275 | 36.9 dB |
+| 54 | 73.3 ms | 0.0997022614 | 40.9 dB |
+| 100 | 134.7 ms | 0.0442180485 | 47.9 dB |
+| 336 | 449.3 ms | 0.0099813547 | 60.8 dB |
+| 1,000 | 1.33 s | 0.00200790586 | 74.8 dB |
+| 2,000 | 2.67 s | 0.000435373222 | 88.1 dB |
+
+The same release, read sample by sample where it crosses the round levels:
+
+| Level | First sample under it, the oscillator's units | Time | Under the full knob |
+|---|---|---|---|
+| 1 | 1,201 | 25.0 ms | 20.8 dB |
+| 0.5 | 1,549 | 32.3 ms | 26.8 dB |
+| 0.25 | 2,047 | 42.6 ms | 32.9 dB |
+| 0.1 | 3,513 | 73.2 ms | 40.8 dB |
+| 0.05 | 5,867 | 122.2 ms | 46.8 dB |
+| 0.01 | 21,537 | 448.7 ms | 60.8 dB |
+| 0.001 | 91,287 | 1.90 s | 80.8 dB |
+| 0.0001 | 198,650 | 4.14 s | 100.8 dB |
+
+In a route's units, fed the mod depth, 0 … 1, which is what the tables of the unit
+tests hold. A rise from zero toward the full depth, the sample counted from one:
+
+| Sample | Time | Value | Of the full depth |
+|---|---|---|---|
+| 1 | 0.02 ms | 0.104528464 | 10 % |
+| 10 | 0.21 ms | 0.66847378 | 67 % |
+| 20 | 0.42 ms | 0.890090406 | 89 % |
+| 21 | 0.44 ms | 0.901579082 | 90 % |
+| 42 | 0.88 ms | 0.990313292 | 99 % |
+| 64 | 1.33 ms | 0.999146283 | 99.9 % |
+| 128 | 2.67 ms | 0.999999285 | |
+| 136 | 2.83 ms | 0.999999762 | where it comes to rest |
+
+A release from there toward zero, the last sample of each block:
+
+| Block | Time | Value | Under the full depth |
+|---|---|---|---|
+| 0 | 1.33 ms | 0.880041897 | 1.1 dB |
+| 2 | 4.0 ms | 0.681569159 | 3.3 dB |
+| 5 | 8.0 ms | 0.465695918 | 6.6 dB |
+| 10 | 14.7 ms | 0.291476786 | 10.7 dB |
+| 18 | 25.3 ms | 0.181805432 | 14.8 dB |
+| 24 | 33.3 ms | 0.141520992 | 17.0 dB |
+| 36 | 49.3 ms | 0.0977212861 | 20.2 dB |
+| 40 | 54.7 ms | 0.0884985626 | 21.1 dB |
+| 100 | 134.7 ms | 0.0357593447 | 28.9 dB |
+| 336 | 449.3 ms | 0.00930956285 | 40.6 dB |
+| 1,000 | 1.33 s | 0.00194210233 | 54.2 dB |
+| 2,000 | 2.67 s | 0.000424202182 | 67.4 dB |
+
+| Level | First sample under it, a route's units | Time | Under the full depth |
+|---|---|---|---|
+| 0.5 | 348 | 7.25 ms | 6.0 dB |
+| 0.25 | 846 | 17.6 ms | 12.0 dB |
+| 0.1 | 2,312 | 48.2 ms | 20.0 dB |
+| 0.05 | 4,666 | 97.2 ms | 26.0 dB |
+| 0.01 | 20,336 | 424 ms | 40.0 dB |
+| 0.001 | 90,087 | 1.88 s | 60.0 dB |
+| 0.0001 | 197,449 | 4.11 s | 80.0 dB |
+
+The two differ only in where the release meets its bend, the value 0.5 in the vactrol's
+own units: 27 dB down for the oscillator, 6 dB down for a route. Above the bend both
+fall at `coefDown`; below it a step depends on the value alone, and both walk the same
+path, every crossing of the route's coming 1,200 or 1,201 samples, 25.0 ms, before the
+oscillator's. So a route is 20 dB down at 48 ms and 40 dB at 424, where the oscillator's
+FM depth is 21 dB down at 25 ms, 41 dB at 73 and 61 dB at 449.
+
+And it never ends. The last step that still changes the value is the 4,400,013th in the
+oscillator's units and the 4,398,812th in a route's, 91.7 and 91.6 s after the
+switch-off, and both leave 3.512494731e-41: there the change a step makes, a
+fifty-thousandth of the value, is half the least a float can hold, and rounds away;
+every step after that returns the value as it was. The plugin never makes it zero. In
+a route the crossfade's factor, `(1 − r) + r · mod`, is exactly 1 again from the
+707,715th sample on, 14.7 s, for a modulator between −8 and 1; the rendered audio is
+the dry one earlier still (below).
 
 The oscillator's own vactrol, the block form, watched through the mod's FM gate at
 48 kHz with the probe (`AALTO2MOD_PROBE_BUFFERS=in7`, the index knob full): `in7` at the
@@ -839,29 +1009,103 @@ end of each of a voice's core calls after the switch, its last sample over its s
 | 5 | 0.726539 | |
 | 6 | 0.681570 | |
 
-The second call of the fall agrees with the out-of-line `process` at 64 steps to nine
-digits, the fourth with it at 128: the function the mod calls is the one the oscillator
-runs. In the first call after either switch all 32 even pairs of `in7` are equal: each
-value is held for two core samples. `in2` is held in pairs the same way.
+The second call of the fall is the block form at 64 steps, the fourth at 128. In the
+first call after either switch all 32 even pairs of `in7` are equal: each value is held
+for two core samples. `in2` is held in pairs the same way.
 
-**In time.** At `rateScale` 1, the same at every host rate, since the plugin tunes the
-vactrol for the rate it steps it at: a rise is 63 % done in 0.20 ms, 90 % in 0.45 ms and
-99 % in 0.90 ms; a release is below half at 7.2 ms, at a tenth at 48 ms, at a hundredth
-at 424 ms and at a thousandth at 1.88 s, and slows all the while.
+**In time.** At `rateScale` 1, the same at every host rate: a rise is 63 % done in
+0.21 ms, 90 % in 0.44 ms and 99 % in 0.88 ms, and at rest in under 3 ms, in either
+units. A release slows all the while. In the oscillator's units it is 21 dB down in
+25.0 ms, 27 dB in 32.3, 41 dB in 73.2, 61 dB in 449 and 101 dB in 4.14 s; in a
+route's, from the full depth, half done in 7.25 ms, 20 dB down in 48.2 ms, 40 dB in
+424 and 60 dB in 1.88 s.
 
-**What the mod does with it.** A route steps its vactrol once per core sample, twice per
-host sample, so `tuneVactrols` gives it `oneOverRate / kCoreCallsPerVoiceBlock` and then
-calls `calcCoeffs`: a route's vactrol at 44.1, 48 or 96 kHz holds what the plugin's own
-holds at twice that. At the end of the six core calls above a route's vactrol stands at
-0.938135, 0.880098, 0.825651, 0.774572, 0.726654 and 0.681700, within 1.3 of its ten
-thousandths of the plugin's; switched on, at 0.967946, 0.998973, 0.999967 and 0.999999,
-where the first is 2.8 parts in a thousand under the plugin's and the second 1.7 in ten
-thousand. The plugin never needs one of its own to end; a route does, since its hook
-stops running it once its vactrol is exactly zero, so the mod makes it zero below 1e-6:
-854,705 core samples, 8.9 s, after a switch-off. Measured through the harness: a render
-with AM switched off is bit-identical to one with it off all along from 8.97 s after the
-switch, and one with timbre switched off from 8.91 s. The edges of the three toggles are
-measured in `tools/test_dsp.py`.
+**What the mod does with it.** A route is run the way the oscillator runs its FM
+depth, and in the route's own hook, so that the vactrol stays in the AM and the timbre
+path:
+
+- The voice hook reads the oscillator's `oneOverRate` from its FM vactrol (`+0xe4`,
+  `kOscVactrolOneOverRate`) and gives it, undivided, to both routes' vactrols through
+  the plugin's `calcCoeffs` (`tuneVactrols`). So they hold the coefficients of the
+  table above.
+- The voice hook also keeps the plugin's index row, whole, in the oscillator's entry
+  before the FM gate zeroes the row of the block (`keepIndexRow`), and puts both
+  routes back to the first core call of the invocation.
+- The AM route, in the after-core hook, and the timbre route, in the core-timbre hook,
+  each take their half of the row for the core call before them. The first time in an
+  invocation that the route has something to run — its toggle on and the row above
+  zero, or its vactrol not at zero — it steps its vactrol once, through the block form,
+  over the whole row, zeros where the toggle is off; and each of the two core calls
+  then reads its half of what it wrote, one value to two core samples
+  (`nextRouteHalf` in `mod/src/core_hooks.cpp`).
+- What the vactrol is fed is the row as a route has always read it, its mod depth:
+  `depthFromIndex`, the index over the full knob and held at 0 … 1
+  (`mod/src/dsp.cpp`). Half the knob is half depth, and a cord that drives the index
+  to 20 sweeps no further than the knob's 11. The 0 … 11 of the index is the FM's
+  scale, the one the oscillator's own vactrol works in; a ring modulation and a fold
+  amount have a depth of 0 … 1. Nothing is cut off at the bottom, as in the plugin.
+- The crossfade factor is the vactrol's value as it stands, 0 … 1.
+
+So for one index row a route's vactrol holds what the plugin's own vactrol code holds
+on the depth of that row, sample for sample: the same step, the same tuning, taken
+once per host sample, in the route's own hook. Measured in the running plugin on
+2026-12-13, with a diagnostic dump: a copy of the tree outside the repository, never
+the tree itself, built with a dump switched on by `AALTO2MOD_DIAG`. It wrote one
+record per oscillator invocation, after its second core call: the oscillator's two
+vactrols, the two blocks in its frame at `sp + 0x1960` and `sp + 0x1b60`, the two
+routes' vactrols and stepped blocks, the index row and the knobs. The records were
+then replayed: the plugin's own `calcCoeffs` and block form, called by address in the
+pristine binary, tuned for the rate each record carries and run over the recorded
+index row as each route reads it, from the invocations in which the route stepped.
+Compared bit for bit, record by record, over four voices:
+
+| Scenario | Invocations | The replay against what each route's vactrol and block held |
+|---|---|---|
+| 48 kHz, 3 s; FM, AM and timbre_mod on, the index knob full; all three switched off at 0.5 s | 8,398 | identical in every one |
+| 44.1 kHz, 1.5 s, the same | 4,136 | identical in every one |
+| 96 kHz, 1.5 s, the same | 9,004 | identical in every one |
+| envelope 2 patched into the mod index at the full amount, so that the row rises to 20 | 3,004 | identical in every one |
+| the index knob moved in a held note, 11, then 2.2, then 0 | 4,504 | identical in every one |
+| a control: AM off at 0.3 s, FM off at 0.6 s | 4,504 | identical in every one |
+
+33,550 records, none different, and the rates of every recorded vactrol the plugin's
+for the rate of its record. The same replay of the oscillator's own FM vactrol — on
+the row as it stands while FM is on, on zeros once the gate is closed — returned its
+recorded object and the block in its frame in every record as well: so the recording
+holds the rows the oscillator was given, and the routes read exactly those.
+
+From the rendered audio, at 48 kHz with FM off and the index knob full, measured
+without the diagnostic (`tools/test_dsp.py`):
+
+- With the modulator standing still, the AM route's depth at the end of each of the
+  six core calls after its switch-off, and at the end of blocks 7, 18, 24, 54, 100 and
+  336 after it, is the vactrol's own value, to within a per cent.
+- What is left of a route after its switch-off, under the dry sound's peak: AM 14 dB
+  under it 50 ms after the switch, 27 dB under after 200 ms and 44 dB under after a
+  second; timbre, its knob at the bottom of its range, 3, 10 and 25 dB under, the
+  sweep passing through waveforms of its own. In the second after the switch 36 dB
+  under, in the fifth 69; timbre 17 and 49.
+- What is left stops reaching the output once it is under a bit of it: from 12.6 s
+  after the switch a render with AM switched off is the render with it off all along,
+  bit for bit (the last frame that differs is 12.602 s after the switch), and from
+  15.0 s for timbre (14.995 s). The route goes on stepping its vactrol all the same.
+
+How a route came to be run this way. What it is fed, the depth `index / 11`, and what
+its vactrol's value is used for, the crossfade factor, are what they were before
+2026-12-13. Two things around them were otherwise then, and were replaced that day so
+that the vactrol is the plugin's own, run as the plugin runs it:
+
+- It stepped the vactrol once per core sample through `process(float)`, with
+  `oneOverRate / kCoreCallsPerVoiceBlock`, where the oscillator steps its once per host
+  sample through the block form, tuned for the host's rate.
+- It clamped the input, and made the vactrol exactly zero below 1e-6, so that a route
+  was exactly dry 8.9 s after a switch-off. The plugin never cuts one off.
+
+For some hours on 2026-12-13 the routes were fed the index row as it stands, in the
+oscillator's 0 … 11, their vactrols' output divided by 11 for the crossfade, to have
+their release be the FM's: 21 dB down in 25 ms. That was undone the same day. The
+depth of AM and timbre is not the FM's, and the curve the routes had is kept — half
+done in 7 ms, 20 dB down in 48 ms — with the step and the tuning of the plugin's.
 
 ## How the values were checked
 
@@ -1070,7 +1314,8 @@ which is the hook's, and freed that buffer's address (`0x8322c`); the host exite
 status 0.
 
 Re-checked on 2026-12-11 for `ml::Vactrol`, read-only on the thin slice, and measured in
-the harness through the mod's call table, on an `aalto2mod::Vactrol` ("ml::Vactrol"):
+the harness through the mod's call table, which held `process` until 2026-12-13, on an
+`aalto2mod::Vactrol` ("ml::Vactrol"):
 
 - The eight symbols at `0x166d0c` to `0x166e80`; that in the whole binary no branch
   leads to `process` (`0x166e14`) or to `clear` (`0x166e0c`), one to `calcCoeffs`
@@ -1089,17 +1334,18 @@ the harness through the mod's call table, on an `aalto2mod::Vactrol` ("ml::Vactr
 - That `AaltoGate::setSampleRate` and `AaltoGate::operator()` are the callers of
   `ml::VactrolGR`.
 - Measured in the harness at 44.1, 48 and 96 kHz: the oscillator's own `oneOverRate` and
-  coefficients at `+0xe4` to `+0xf0`, and its second vactrol's (the first table of the
-  section).
+  coefficients at `+0xe4` to `+0xf0`, and its second vactrol's (the coefficient table of
+  the section).
 - Measured at 48 kHz: the plugin's `calcCoeffs` and `process` on a vactrol tuned as the
-  oscillator's own, single steps and both curves (the second and the third table).
-- Measured at 48 kHz with the probe: `in7` call by call through the FM gate (the fourth
-  table), its even pairs equal, 32 of 32, in the first call after each switch, and
+  oscillator's own, single steps and both curves, in the vactrol's own units, 0 to 1
+  and back.
+- Measured at 48 kHz with the probe: `in7` call by call through the FM gate (the `in7`
+  table of the section), its even pairs equal, 32 of 32, in the first call after each switch, and
   `in2`'s the same after a timbre knob step.
-- That a float transcription of the two functions returns every coefficient of the first
-  table and every value of the second and the third bit for bit, 427,348 steps of the
-  fall included, and the fourth to six digits when it is stepped as the plugin steps its
-  own (`mod/tests/dsp_tests.cpp`).
+- That a float transcription of the two functions returns every coefficient and every
+  value of those bit for bit, 427,348 steps of the fall included, and the `in7` table to
+  six digits when it is stepped as the plugin steps its own (`mod/tests/dsp_tests.cpp`
+  at the time; the tables the tests hold now are those of the section).
 - The vendor's own index-knob path, with the gate open (`AALTO2MOD_PROBE_BUFFERS=row3,
   in7`): row 3 as `processVoice` hands it over, per host block for eight blocks after a
   knob step each way, and `in7` after it; and the same with `osc/fm` switched while a
@@ -1109,8 +1355,58 @@ the harness through the mod's call table, on an `aalto2mod::Vactrol` ("ml::Vactr
 One thing there is easy to misread. The oscillator is told the host's rate, and
 `processCore` runs at twice it, so the vactrols seem to be stepped at twice the rate
 they are tuned for. They are not: they run over the 64 host samples of the block, once
-per voice block, and only what they output is held for two core samples. The fourth
+per voice block, and only what they output is held for two core samples. The `in7`
 table is what tells: 32 steps to a core call, not 64.
+
+Re-checked on 2026-12-13 for the vactrol on the oscillator's FM path, with REA on the
+pristine arm64 slice, its SHA-256 `b8bfe203…9b04` once more and byte for byte the slice
+of `build/pristine/Aalto 2.vst3`; measured in the harness through a copy of the tree
+built with the diagnostic dump "ml::Vactrol" describes, and by calling the plugin's
+functions by address in the pristine binary:
+
+- The eight symbols of the class, instruction by instruction: the constructor's three
+  stores at both of its addresses; `calcCoeffs`, with its constants, its three calls of
+  `sinf` and the store of `{0.5, 2.0}` at `0x166df4`; `clear`; `process`, `0x166e14` to
+  `0x166e7c`; and the block form, its zeroing of the result, its loop and its two
+  stores of the value.
+- Over the whole of `__text`, for each of the class's functions and for the
+  oscillator's `setSampleRate`, `clear` and `operator()`: every branch to it, every
+  `adrp`+`add` that makes its address, and every literal of it. The table in the
+  section. Read again from the file the same day as this entry was written: the same.
+- In the oscillator: the two constructions in its constructor; `setSampleRate`'s `fdiv`,
+  its two stores and its two calls of `calcCoeffs`; that `clear` writes nothing from
+  `+0xe0` on; in `operator()`, the two copies of the rows, the arguments and the results
+  of the two calls of the block form, the clamp of the pitch increments, the splat at
+  `0x178524`, the ceiling from there to `0x1787c4` and its constant at `0x1787a0`, the
+  `fmax` chain on the block at `sp + 0x1960` and the `fmin` chain after it, the pairs
+  read from `sp + 0x1b60` and stored into `in2`, the arguments `processCore` is given
+  at `0x17a624`–`0x17a660`, and the `tbnz` that sends it back for the second call. In
+  `processVoice`: the `fmov` of 20, and the clamp and the stores of row 3 into the
+  input block. In `AaltoSynth::setSampleRate`: the `fcvt`, the four `fmov s0, s8` and
+  the `clear` right after the oscillator's call.
+- Not followed: how `in7` is made from the depth, from `0x178800` on, and which lanes
+  of the two rows the ceiling pairs. Both are measured or left alone ("ml::Vactrol").
+- Measured by address in the pristine binary, loaded whole: the block form against 64
+  calls of `process`, 384 values over six rows, none differing, and the objects the
+  same.
+- Measured in the running plugin with the diagnostic, and replayed bit for bit: the
+  plugin's `calcCoeffs` and block form, called by address in the pristine binary, on
+  the recorded index rows as the routes read them — their mod depth, 0 … 1 — against
+  what each route's vactrol and block held, in the six scenarios of the section's
+  table: 33,550 records, none different, and the rates of every recorded vactrol the
+  plugin's. The oscillator's own FM vactrol replayed the same way against its records
+  differed in none either.
+- Measured in the running plugin without the diagnostic: the AM route's release read
+  from the rendered audio against the vactrol's own values; what is left of each route
+  20 ms to 15 s after its switch-off, and when it stops reaching the output; the edges
+  of the three toggles at 44.1, 48 and 96 kHz; and the timbre switch-on's level, with FM
+  on and with FM off, for the README.
+- The block form on a row of one value, called by address in the pristine binary, in
+  the oscillator's units and in a route's: the tables of the section, and under 0.5 and
+  under 0.1 at the same time at 44.1, 48 and 96 kHz.
+- The suite after the change, from a clean build: `PASSED 116 FAILED 0` and `Ran 75
+  tests … OK`. The build before it, `778c42d`, gave `PASSED 112 FAILED 0` and `Ran 72
+  tests … OK` (the entry of 2026-12-12 below).
 
 Re-checked on 2026-12-12 for the routes' depth, read-only on the thin slice, its SHA-256
 `b8bfe203…9b04` again, and measured in the harness ("The patcher"):

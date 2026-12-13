@@ -176,11 +176,11 @@ inline Value& fakeProperty(const void* tree, const char* name)
 // ---- The fake ml::Vactrol ---------------------------------------------------------------------
 
 // The plugin's two vactrol functions as its code reads in build 2.0.3: calcCoeffs at
-// 0x166d3c and process at 0x166e14 (docs/research/aalto-2.0.3-arm64.md, "ml::Vactrol").
-// Float arithmetic in the order the instructions give it, fused where their fmadd and
-// fmla fuse. The routes run the plugin's own functions in production; these are for the
-// unit tests, which hold them to a double-precision reference of the same formulas
-// (dsp_tests.cpp).
+// 0x166d3c and the block form at 0x166e80 (docs/research/aalto-2.0.3-arm64.md,
+// "ml::Vactrol"). Float arithmetic in the order the instructions give it, fused where
+// their fmadd and fmla fuse. The routes run the plugin's own functions in production;
+// these are for the unit tests, which hold them to a double-precision reference of the
+// same formulas and to values measured from the plugin itself (dsp_tests.cpp).
 
 // 2pi as the plugin's literal, 0x40c90fdb. Each coefficient is a one-pole's for its
 // cutoff: 800 Hz, 15.2 Hz and 0.152 Hz at rateScale 1.
@@ -197,9 +197,10 @@ inline void fakeVactrolCalcCoeffs(void* self)
     v.two = 2.f;
 }
 
-inline float fakeVactrolProcess(void* self, float x)
+// One step of the block form's loop (0x166ec4–0x166f20), which is the whole of
+// process(float) at 0x166e14: the object's value moved one step toward `x`.
+inline void fakeVactrolStep(Vactrol& v, float x)
 {
-    auto& v = *static_cast<Vactrol*>(self);
     const float distance = x - v.y;
     const float dir = distance < 0.f ? -1.f : 1.f; // falling or rising
     // How dark the cell is: 0 while y is above level, 1 at y zero.
@@ -213,7 +214,19 @@ inline float fakeVactrolProcess(void* self, float x)
     const float fall = std::fma(v.coefDown, 1.f - dark, v.coefScale * dark);
     const float k = 0.5f * std::fma(1.f - dir, fall, v.coefUp * (dir + 1.f));
     v.y = std::fma(k, distance, v.y);
-    return v.y;
+}
+
+// The block form: kVactrolBlockSamples steps over as many input samples, each result
+// into the object and into the block (0x166f10, 0x166f14).
+inline VactrolBlock fakeVactrolProcessBlock(void* self, const float* x)
+{
+    auto& v = *static_cast<Vactrol*>(self);
+    VactrolBlock out{};
+    for (int i = 0; i < kVactrolBlockSamples; ++i) {
+        fakeVactrolStep(v, x[i]);
+        out.samples[i] = v.y;
+    }
+    return out;
 }
 
 // ---- The fake table ---------------------------------------------------------------------------
@@ -318,7 +331,7 @@ inline Api fakeApi()
     };
 
     api.vactrolCalcCoeffs = fakeVactrolCalcCoeffs;
-    api.vactrolProcess = fakeVactrolProcess;
+    api.vactrolProcessBlock = fakeVactrolProcessBlock;
 
     return api;
 }
