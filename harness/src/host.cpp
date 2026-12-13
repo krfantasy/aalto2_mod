@@ -34,6 +34,16 @@
 using namespace Steinberg;
 using namespace Vst;
 
+// StringConvert is Steinberg::Vst::StringConvert in the 3.7.11 zip this tree was
+// written against (already in scope through the using-directives above) and
+// VST3::StringConvert in the GitHub checkout of the release, where the Vst namespace
+// never had it. The zip carries public.sdk/source/common/commonstringconvert.*, the
+// checkout does not: ask for that file to tell the two apart. Qualifying the call as
+// VST3:: would work on both but goes through the zip's deprecated alias, which warns.
+#if !__has_include("public.sdk/source/common/commonstringconvert.h")
+namespace StringConvert = VST3::StringConvert;
+#endif
+
 namespace {
 
 // The harness's own IComponentHandler, after the simple reference implementation in
