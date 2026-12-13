@@ -49,9 +49,9 @@ jobs:
 
       - name: Download Aalto 2 2.0.3 from madronalabs.com
         run: |
-          curl -sSL -o "$RUNNER_TEMP/Aalto2.0.3.pkg" \
+          curl -sSL --retry 5 -o "$RUNNER_TEMP/Aalto2.0.3.pkg" \
             https://nyc3.digitaloceanspaces.com/madronalabs/installers/aalto/Aalto2.0.3.pkg
-          echo "22e123d09cbb5f59ce028ed9b574b8b854daf9c3cd3d7623cd8e1c68c3603b80  Aalto2.0.3.pkg" \
+          echo "22e123d09cbb5f59ce028ed9b574b8b854daf9c3cd3d7623cd8e1c68c3603b80  $RUNNER_TEMP/Aalto2.0.3.pkg" \
             | shasum -a 256 -c -
 
       # The pkg has no install scripts: auth=root, not relocatable, and its VST3
