@@ -1,0 +1,66 @@
+# Builds everything and runs the full test suite: the same step tools/build.sh takes
+# before an install, on every push, every pull request, every branch.
+#
+# What the runner needs and where it comes from:
+# - The vendor's plugin. Aalto 2 2.0.3 is downloadable without a form from Madrona
+#   Labs' site; the pkg's bytes are pinned by SHA-256, and its VST3 payload lands in
+#   /Library/Audio/Plug-Ins/VST3, where tools/bundles.py looks for it.
+# - The VST3 SDK 3.7.11. cmake/vst3sdk.local.cmake is never committed, so the checkout
+#   is given the SDK at the place the README names for another machine:
+#   third_party/vst3sdk, a clone of the GitHub repo at the release tag. Cached, since
+#   the clone is large.
+# - A macOS on Apple Silicon runner: the mod patches the arm64 slice of the plugin and
+#   its hook stubs are arm64 assembly (CMakeLists.txt pins CMAKE_OSX_ARCHITECTURES
+#   arm64). macos-15 is the current arm64 image; macos-13, the only Intel one, stays
+#   out of the picture.
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# A push to a branch with an open pull request fires both triggers; keep only the
+# newest run of each ref.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      # The SDK's release tag on GitHub; restored from the Actions cache when a
+      # previous run of this workflow cloned it already.
+      - name: Restore the VST3 SDK (3.7.11) if cached
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: third_party/vst3sdk
+          key: vst3sdk-v3.7.11_build_10
+
+      - name: Clone the VST3 SDK (3.7.11) to third_party/vst3sdk
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: >-
+          git clone --depth 1 --branch v3.7.11_build_10 --recursive
+          https://github.com/steinbergmedia/vst3sdk third_party/vst3sdk
+
+      - name: Download Aalto 2 2.0.3 from madronalabs.com
+        run: |
+          curl -sSL -o "$RUNNER_TEMP/Aalto2.0.3.pkg" \
+            https://nyc3.digitaloceanspaces.com/madronalabs/installers/aalto/Aalto2.0.3.pkg
+          echo "22e123d09cbb5f59ce028ed9b574b8b854daf9c3cd3d7623cd8e1c68c3603b80  Aalto2.0.3.pkg" \
+            | shasum -a 256 -c -
+
+      # The pkg has no install scripts: auth=root, not relocatable, and its VST3
+      # sub-package carries the one bundle, to the one folder the tooling accepts.
+      - name: Install Aalto 2 2.0.3 into /Library/Audio/Plug-Ins/VST3
+        run: |
+          sudo installer -pkg "$RUNNER_TEMP/Aalto2.0.3.pkg" -target /
+          echo "058cf759642f0285856a04ee587612a746a96cfa796fd70ab3e8d92c022ff500  /Library/Audio/Plug-Ins/VST3/Aalto 2.vst3/Contents/MacOS/Aalto 2" \
+            | shasum -a 256 -c -
+
+      - name: Build and test
+        run: tools/build.sh
