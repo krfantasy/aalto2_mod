@@ -1,15 +1,14 @@
 # aalto2mod
 
 FM, AM and timbre toggles for Aalto 2. A binary mod of the owner's own licensed copy of
-Madrona Labs Aalto 2 (VST3, build 2.0.3, Apple Silicon), built **for learning**: a
+Madrona Labs Aalto 2 (VST3, build 2.0.3, Apple Silicon), built **for fun**: a
 worked, end-to-end showcase of what plugin modding is, from reading a shipped binary to
 a re-signed bundle that a bit-identity test suite vouches for ("Why this repository
-exists" below). For **personal use only**: do not distribute it, neither the modded
-plugin nor the backup of the vendor's bundle. The licence code is untouched.
+exists" below).
 
 ## Why this repository exists
 
-This is a learning project. It was built to work out, and then show, what modding a
+This is a for-fun project. It was built to work out, and then show, what modding a
 shipped plugin actually takes — the whole path is in the repository, so the method can
 be read start to finish:
 
@@ -328,3 +327,6 @@ holds for no other build.
 - **The editor host is missing.** Run `cmake --build build --target editorhost`.
 - **`run_tests.sh` says "still stale after a clean build".** A source is dated in the
   future. `touch` it and run again.
+
+## License
+It's Public domain, see [THE-LICENSE.txt](THE-LICENSE.txt).
