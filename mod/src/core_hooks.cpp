@@ -8,13 +8,17 @@
 // plugin. The extern "C" aliases at the end of the file are what the three stubs in
 // hooks_arm64.S call.
 //
-// All three hooks find their oscillator's entry with lookupState, and never claim one.
-// The voice hook of the same oscillator invocation claimed or refreshed the entry a
-// moment before, tuned its vactrols for the plugin's sample rate, and kept in it the
-// index row of the block as the plugin laid it out. It is the only hook that writes the
-// table or reads the clock. An oscillator without an entry, which only the all-fresh
-// overflow of the table can bring about (osc_state.hpp), makes a hook return at once:
-// nothing is written to its buffer or to its voice.
+// All three hooks pin their oscillator's entry with lookupPinnedState and never claim
+// one. The voice hook of the same oscillator invocation claimed or refreshed the entry
+// a moment before, tuned its vactrols for the plugin's sample rate, kept in it the
+// index row of the block as the plugin laid it out, and pinned the entry for the whole
+// invocation (OscState::voiceLease). Each hook takes its own pin for as long as it
+// touches the entry, so reclamation cannot reach it even while a hook runs. The
+// timbre-meter hook is the terminal hook: it releases the invocation's pin.
+//
+// An oscillator without an entry makes a hook return at once: nothing is written to its
+// buffer or to its voice. That happens only when the voice hook could not acquire a slot
+// because all 256 entries were pinned by other invocations (osc_state.hpp).
 //
 // The depth of both routes is the mod index as the patch leaves it: the entry's index
 // row, the knob and whatever is patched into the knob, in the real units the oscillator
@@ -45,8 +49,8 @@
 // in a fraction of a millisecond and falls with the plugin vactrol's release, and
 // every oscillator of every instance fades on its own.
 //
-// With AM off, the default, and the vactrol at zero, nothing is written: the call finds
-// the entry, reads its three values and returns. From its first step on, a vactrol
+// With AM off, the default, and the vactrol at zero, nothing is written: the call pins
+// the entry, reads its values and returns. From its first step on, a vactrol
 // never comes back to exactly zero (dsp.hpp), so its route keeps running; what it then
 // writes changes nothing, sample for sample, the crossfade factor being too small to
 // reach the sample.
@@ -76,7 +80,10 @@
 // The timbre-meter hook body. aalto2mod_stub_timbre_meter calls it at the end of the
 // oscillator stage of AaltoSynth::processVoice, once the plugin's own modulation meter
 // has stored the timbre knob's pair: with the oscillator (x19 + 0x160) and x19, the
-// voice at + kVoiceX19Offset. When the route measured a pair in this invocation, it is
+// voice at + kVoiceX19Offset. It runs once per oscillator invocation, whatever the
+// editor is showing, and is the invocation's terminal hook: it releases the lease the
+// voice hook held across the oscillator call, then keeps its own pin until it returns.
+// When the route measured a pair in this invocation, it is
 // stored over the plugin's, so the timbre dial shows the route's swing where the pitch
 // dial shows the FM's. Nothing else of the display is the mod's: the plugin publishes
 // the pair and the dial draws it, as for every knob. When no pair is waiting, with the
@@ -173,43 +180,52 @@ void afterCore(
 )
 {
     (void)in7; // the dump reads the sibling rows from frameSp's fixed offsets
-    OscState* const st = lookupState(osc);
-    if (st == nullptr) {
+    StatePin pin = lookupPinnedState(osc);
+    if (!pin) {
         return;
     }
+    OscState& st = *pin;
     if (probe::enabled()) {
-        probe::dumpCore(frameSp, carrier, mod, st->index);
+        probe::dumpCore(frameSp, carrier, mod, st.index);
     }
 
-    if (const float* stepped = nextRouteHalf(st->amRoute, st->am >= 0.5f, st->indexRow, api)) {
+    if (const float* stepped = nextRouteHalf(st.amRoute, st.am >= 0.5f, st.indexRow, api)) {
         applyAm(carrier, mod, stepped);
     }
 }
 
 void timbreMod(float* timbreArg, const float* mod, const void* osc, const ml::Api& api)
 {
-    OscState* const st = lookupState(osc);
-    if (st == nullptr) {
+    StatePin pin = lookupPinnedState(osc);
+    if (!pin) {
         return;
     }
+    OscState& st = *pin;
     if (const float* stepped =
-            nextRouteHalf(st->tmRoute, st->timbreMod >= 0.5f, st->indexRow, api)) {
+            nextRouteHalf(st.tmRoute, st.timbreMod >= 0.5f, st.indexRow, api)) {
         applyTimbreMod(timbreArg, mod, stepped);
         // The core is about to read this buffer. What it holds now is the fold amount as
         // the route modulated it, and that is what the timbre dial is shown.
-        foldTimbreMeter(*st, timbreArg);
+        foldTimbreMeter(st, timbreArg);
     }
 }
 
 void timbreMeter(const void* osc, void* voiceX19)
 {
-    OscState* const st = lookupState(osc);
-    if (st == nullptr || !st->tmMeterValid) {
+    StatePin pin = lookupPinnedState(osc);
+    if (!pin) {
+        return;
+    }
+    OscState& st = *pin;
+    // The oscillator stage is over: this pin now keeps the entry alive, and the one
+    // the voice hook held across the call can go back to the table.
+    releaseVoiceLease(st);
+    if (!st.tmMeterValid) {
         return;
     }
     // The pair is this invocation's alone. It is spent here, stored or not, so that none
     // of it can show in the next invocation.
-    st->tmMeterValid = false;
+    st.tmMeterValid = false;
 
     // The meter rows are addressed from x19, as the plugin's own store of this pair is.
     // The byte that says whether the plugin's pass ran in this call, as it did for that
@@ -221,8 +237,8 @@ void timbreMeter(const void* osc, void* voiceX19)
     }
     static_assert(b203::kVoiceMeterTimbreLeastFromX19 % alignof(float) == 0);
     static_assert(b203::kVoiceMeterTimbreGreatestFromX19 % alignof(float) == 0);
-    *reinterpret_cast<float*>(x19 + b203::kVoiceMeterTimbreLeastFromX19) = st->tmMeterMin;
-    *reinterpret_cast<float*>(x19 + b203::kVoiceMeterTimbreGreatestFromX19) = st->tmMeterMax;
+    *reinterpret_cast<float*>(x19 + b203::kVoiceMeterTimbreLeastFromX19) = st.tmMeterMin;
+    *reinterpret_cast<float*>(x19 + b203::kVoiceMeterTimbreGreatestFromX19) = st.tmMeterMax;
 }
 
 } // namespace aalto2mod

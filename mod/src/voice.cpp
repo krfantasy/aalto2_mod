@@ -9,12 +9,12 @@
 // with, and the stub hands that to the call in place of the plugin's own.
 //
 // Audio thread: no allocation, no lock, no log, no throw, and nothing initialised
-// here on the first call — the table is zero-initialised static storage claimed by
-// one compare-exchange, its stale window was set by the load constructor, the
-// parameter paths are compile-time constants and the plugin-call table was warmed
-// by the load constructor. The one clock read of the audio path is made here, once
-// per call, in stateFor: mach_absolute_time(), a counter register read in user
-// space on this machine.
+// here on the first call — the table is zero-initialised static storage claimed or
+// pinned by compare-exchanges on its lease, its stale window was set by the load
+// constructor, the parameter paths are compile-time constants and the plugin-call
+// table was warmed by the load constructor. The one clock read of the audio path is
+// made here, once per call, in acquireVoiceState: mach_absolute_time(), a counter
+// register read in user space on this machine.
 //
 // The vactrols of a new entry are the one thing computed on a first call: their
 // rates, by the plugin's own calcCoeffs from the rate the plugin tuned the
@@ -22,8 +22,15 @@
 // once per rate; the calls after find the entry tuned and do nothing.
 //
 // Four voices pass here per 64-frame host block, from any number of plugin
-// instances on parallel threads, so every value lives in the oscillator's own
-// entry: there is nothing process-wide to race on.
+// instances on parallel threads. Every value lives in the oscillator's own entry,
+// and this hook keeps the entry's pin for the whole invocation: it is the
+// invocation's lease until the timbre-meter hook at the end of the oscillator stage
+// releases it (releaseVoiceLease). While pinned, no other thread can claim or reset
+// the entry, so the gated block returned below stays the oscillator's alone until
+// the plugin has copied it, and the hooks during and after the core still find the
+// entry. If all 256 entries are pinned at once — more than 256 invocations in flight
+// together — acquireVoiceState returns nullptr and this call runs dry with the
+// plugin's own block: no gating, no routes.
 //
 // The routes' depth is the mod index as the patch leaves it. The AM and the timbre
 // route read it from the entry's index row, which is kept here from the plugin's own
@@ -48,7 +55,11 @@ namespace aalto2mod {
 const float*
 onVoiceOscillator(const void* osc, const void* synth, const float* rows, const ml::Api& api)
 {
-    OscState& st = stateFor(osc);
+    OscState* const acquired = acquireVoiceState(osc);
+    if (acquired == nullptr) {
+        return rows; // every entry is pinned by another invocation: dry, as stock
+    }
+    OscState& st = *acquired;
     refreshOscState(api, st, synth);
     // Before the oscillator is called, so that the AM route's vactrol in its after-core
     // hook and the timbre route's in its core-timbre hook move by their rates.

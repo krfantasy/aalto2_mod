@@ -8,11 +8,13 @@
 #include "dsp_facts.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <thread>
 
 // The state table's tests each use a table of their own and times given as plain
 // numbers, so none of them depends on the clock, on the load constructor, or on the
@@ -96,7 +98,7 @@ TEST(refreshOscState_reads_the_four_paths_from_the_store)
     const void* const synth = synthBytes;
     const void* const osc = synthBytes + aalto2mod::b203::kSynthParamStore + 8;
     aalto2mod::OscState st{osc, 0,   -1.f, -1.f,  -1.f, -1.f, {}, {},
-                           0.f, 0.f, 0.f,  false, {},   {}};
+                           0.f, 0.f, 0.f,  false, {},   {}, 0,  false};
 
     aalto2mod::refreshOscState(api, st, synth);
 
@@ -120,6 +122,11 @@ using aalto2mod::kOscTableSize;
 using aalto2mod::lookupState;
 using aalto2mod::OscState;
 using aalto2mod::OscTable;
+using aalto2mod::StatePin;
+using aalto2mod::acquireStateAt;
+using aalto2mod::acquireVoiceStateAt;
+using aalto2mod::lookupPinnedState;
+using aalto2mod::releaseVoiceLease;
 using aalto2mod::stateForAt;
 
 // The stale window the tests pass, in ticks.
@@ -459,6 +466,183 @@ TEST(lookupState_changes_nothing)
     CHECK(isReset(again));
 }
 
+// ---- Pins: lifetime under concurrent claims ---------------------------------------------------
+
+TEST(state_pins_protect_an_entry_from_stale_reclaim)
+{
+    OscTable table{};
+    const void* const a = oscillator(1);
+    StatePin aPin = acquireStateAt(table, a, 0, kWindow);
+    CHECK(aPin);
+    CHECK_EQ(&*aPin, &table.slots[0]);
+    writeValues(*aPin);
+
+    // At t = kWindow + 1 A's stamp is stale, but its pin is held. B must leave the
+    // stale slot alone and take the free one ...
+    StatePin bPin = acquireStateAt(table, oscillator(2), kWindow + 1, kWindow);
+    CHECK(bPin);
+    CHECK_EQ(&*bPin, &table.slots[1]);
+    CHECK_EQ(table.slots[1].osc, oscillator(2));
+    CHECK(isReset(*bPin));
+    writeValues(*bPin);
+    // ... and A's values and owner are as they were.
+    CHECK_EQ(&*aPin, &table.slots[0]);
+    CHECK_EQ(table.slots[0].osc, a);
+    CHECK(keepsValues(*aPin));
+
+    // A second pin by lookupPinnedState also changes nothing.
+    {
+        StatePin lookup = lookupPinnedState(table, a);
+        CHECK(lookup);
+        CHECK_EQ(&*lookup, &*aPin);
+        CHECK(keepsValues(*lookup));
+    }
+    CHECK(keepsValues(*aPin));
+
+    // Fill the rest of the table with fresh entries, so no free slot is left.
+    for (size_t i = 2; i < kOscTableSize; ++i) {
+        StatePin fill = acquireStateAt(table, oscillator(1000 + i), kWindow + 1, kWindow);
+        CHECK(fill);
+        CHECK_EQ(&*fill, &table.slots[i]);
+    }
+
+    // Once A's pin is released its stale slot is the first candidate again, and a new
+    // oscillator takes and resets it, while B's fresh entry is untouched.
+    aPin.reset();
+    StatePin cPin = acquireStateAt(table, oscillator(3), kWindow + 2, kWindow);
+    CHECK(cPin);
+    CHECK_EQ(&*cPin, &table.slots[0]);
+    CHECK_EQ(table.slots[0].osc, oscillator(3));
+    CHECK(isReset(*cPin));
+    CHECK_EQ(table.slots[1].osc, oscillator(2));
+    CHECK(keepsValues(*bPin));
+}
+
+TEST(state_pins_are_never_chosen_by_the_oldest_entry_rule)
+{
+    OscTable table{};
+
+    // Fill every slot with fresh stamps, the first one pinned and holding values.
+    StatePin oldest = acquireStateAt(table, oscillator(0), 1, kWindow);
+    CHECK(oldest);
+    CHECK_EQ(&*oldest, &table.slots[0]);
+    writeValues(*oldest);
+    for (size_t i = 1; i < kOscTableSize; ++i) {
+        StatePin pin = acquireStateAt(table, oscillator(i), i + 1, kWindow);
+        CHECK(pin);
+        CHECK_EQ(&*pin, &table.slots[i]);
+    }
+
+    // At t = 300 every entry is fresh: the oldest is slot 0 at stamp 1, but it is pinned,
+    // so the new oscillator takes slot 1 at stamp 2 instead and slot 0 keeps its values.
+    StatePin newcomer = acquireStateAt(table, oscillator(kOscTableSize), 300, kWindow);
+    CHECK(newcomer);
+    CHECK_EQ(&*newcomer, &table.slots[1]);
+    CHECK_EQ(table.slots[1].osc, oscillator(kOscTableSize));
+    CHECK(isReset(*newcomer));
+    CHECK_EQ(&*oldest, &table.slots[0]);
+    CHECK_EQ(table.slots[0].osc, oscillator(0));
+    CHECK(keepsValues(*oldest));
+
+    // Released, slot 0 is the oldest unpinned entry again and goes to the next newcomer.
+    oldest.reset();
+    StatePin after = acquireStateAt(table, oscillator(kOscTableSize + 1), 300, kWindow);
+    CHECK(after);
+    CHECK_EQ(&*after, &table.slots[0]);
+    CHECK_EQ(table.slots[0].osc, oscillator(kOscTableSize + 1));
+    CHECK(isReset(*after));
+}
+
+TEST(voice_invocation_leases_are_reused_and_released_once)
+{
+    OscTable table{};
+    const void* const a = oscillator(0);
+    OscState* const first = acquireVoiceStateAt(table, a, 1, kWindow);
+    CHECK(first != nullptr);
+    CHECK_EQ(first, &table.slots[0]);
+    CHECK(first->voiceLease);
+    writeValues(*first);
+
+    // A second voice call for the same oscillator without the terminal hook (as when
+    // only the voice hook is installed) keeps the entry and reuses its one invocation
+    // pin, rather than accumulating pins or resetting the running routes.
+    OscState* const second = acquireVoiceStateAt(table, a, 2, kWindow);
+    CHECK_EQ(second, first);
+    CHECK(second->voiceLease);
+    CHECK(keepsValues(*second));
+
+    // Fill all other slots; A's slot has the oldest stamp, 1, and only its one lease pin.
+    for (size_t i = 1; i < kOscTableSize; ++i) {
+        StatePin pin = acquireStateAt(table, oscillator(i), i + 3, kWindow);
+        CHECK(pin);
+        CHECK_EQ(&*pin, &table.slots[i]);
+    }
+
+    // Releasing once must release the only pin, and releasing again is a no-op.
+    releaseVoiceLease(*second);
+    CHECK(!second->voiceLease);
+    releaseVoiceLease(*second);
+    CHECK(!second->voiceLease);
+
+    // All slots are fresh and unpinned, so the oldest entry, slot 0, is reclaimed now.
+    StatePin next = acquireStateAt(table, oscillator(kOscTableSize), 300, kWindow);
+    CHECK(next);
+    CHECK_EQ(&*next, &table.slots[0]);
+    CHECK_EQ(table.slots[0].osc, oscillator(kOscTableSize));
+    CHECK(isReset(*next));
+}
+
+TEST(state_pins_hold_while_another_thread_recycles_the_table)
+{
+    // 512 oscillator addresses for a table of 256: a second thread keeps claiming them
+    // and so keeps forcing LRU reclamation, while this thread holds one entry pinned
+    // with values of its own. No acquisition may hand out the pinned slot, and no
+    // values of a pinned entry may change under another acquisition's reset.
+    constexpr size_t kAddresses = 512;
+    struct alignas(16) Address {
+        unsigned char bytes[16];
+    };
+    static Address addresses[kAddresses] = {};
+    OscTable table{};
+    const void* const pinnedOsc = &addresses[0];
+    StatePin held = acquireStateAt(table, pinnedOsc, 0, kWindow);
+    CHECK(held);
+    CHECK_EQ(&*held, &table.slots[0]);
+    writeValues(*held);
+
+    std::atomic<unsigned> failures{0};
+    std::thread churn([&] {
+        for (size_t round = 1; round <= 12000; ++round) {
+            const void* const osc = &addresses[1 + (round % (kAddresses - 1))];
+            StatePin pin = acquireStateAt(table, osc, round, kWindow);
+            if (!pin || &*pin == &*held || pin->osc != osc) {
+                ++failures;
+                continue;
+            }
+            const float stamp = static_cast<float>(round & 0xffffu);
+            pin->fm = stamp;
+            pin->vactrolOneOverRate = stamp;
+            std::this_thread::yield();
+            if (pin->fm != stamp || pin->vactrolOneOverRate != stamp || pin->osc != osc) {
+                ++failures;
+            }
+        }
+    });
+
+    for (int i = 0; i < 4000; ++i) {
+        if (!keepsValues(*held) || held->osc != pinnedOsc) {
+            ++failures;
+        }
+        std::this_thread::yield();
+    }
+    churn.join();
+
+    CHECK_EQ(failures.load(), 0u);
+    CHECK_EQ(&*held, &table.slots[0]);
+    CHECK_EQ(table.slots[0].osc, pinnedOsc);
+    CHECK(keepsValues(*held));
+}
+
 TEST(staleTicksFromTimebase_turns_one_second_into_ticks)
 {
     // One tick is numer/denom nanoseconds. This machine's clock, at 24 MHz, has the
@@ -507,7 +691,7 @@ aalto2mod::OscState stateWithFm(float fm)
 {
     return aalto2mod::OscState{&kOsc, 0, fm,  1.f,        1.f,        aalto2mod::kIndexFullScale,
                                {},    {}, 0.f, 0.f,        0.f,        false,
-                               {},    {}};
+                               {},    {}, 0,    false};
 }
 
 constexpr float kZeros[kFloatsPerRow] = {}; // +0.0, bit for bit
@@ -543,7 +727,8 @@ TEST(fmGateCloses_only_when_fm_is_off)
             for (float index : {0.f, 5.5f, aalto2mod::kIndexFullScale}) {
                 const auto state = [&](float fm) {
                     return aalto2mod::OscState{&kOsc, 0, fm,  am,    timbreMod, index, {}, {},
-                                               0.f,   0.f, 0.f, false, {},        {}};
+                                               0.f,   0.f, 0.f, false, {},        {},
+                                               0,     false};
                 };
                 CHECK(aalto2mod::fmGateCloses(state(0.f)));
                 CHECK(aalto2mod::fmGateCloses(state(0.49f)));
@@ -2174,4 +2359,38 @@ TEST(timbreMeter_leaves_the_voice_alone_while_no_pair_is_waiting)
     coreCall(idle, st, true, 1.f, kFull, 0.5f, false, timbre);
     aalto2mod::timbreMeter(idle, x19);
     CHECK(std::memcmp(voice, expected, kVoiceBytes) != 0);
+}
+
+TEST(timbreMeter_releases_the_voice_hooks_invocation_lease)
+{
+    // The voice hook pins its oscillator's entry for the invocation and leaves the pin
+    // held; the timbre-meter hook is the terminal hook and releases it, whether or not
+    // it stores a meter pair.
+    g_readings = Readings{1.f, 0.f, 0.f, 0.f}; // FM on, so the gate hands the block on
+    aalto2mod::ml::Api fake = api();
+    fake.realFloatValueAtPath = &readStore;
+    alignas(16) unsigned char synthBytes[aalto2mod::b203::kSynthParamStore + 16] = {};
+    alignas(
+        16
+    ) static unsigned char oscStorage[aalto2mod::b203::kOscVactrolOneOverRate + sizeof(float)] = {};
+    const void* const osc = oscStorage;
+    alignas(16) float rows[kBlockFloats] = {};
+
+    const float* const block = aalto2mod::onVoiceOscillator(osc, synthBytes, rows, fake);
+    CHECK_EQ(block, static_cast<const float*>(rows));
+    aalto2mod::OscState* const st = aalto2mod::lookupState(osc);
+    CHECK(st != nullptr);
+    CHECK(st->voiceLease);
+
+    alignas(16) unsigned char voice[kVoiceBytes];
+    fillVoice(voice, 0.5f, true);
+    aalto2mod::timbreMeter(osc, x19Of(voice));
+    CHECK(!st->voiceLease);
+
+    // A second terminal-hook call, and one for an oscillator without an entry, are
+    // harmless.
+    aalto2mod::timbreMeter(osc, x19Of(voice));
+    CHECK(!st->voiceLease);
+    static unsigned char noEntry[16] = {};
+    aalto2mod::timbreMeter(noEntry, x19Of(voice));
 }

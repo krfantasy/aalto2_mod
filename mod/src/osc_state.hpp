@@ -16,7 +16,8 @@
 //
 // Several plugin instances may be processed on parallel threads, as Live does, so
 // there is no process-wide "current" state: everything lives in the entry of the
-// oscillator itself.
+// oscillator itself. The table's lease (below) keeps an entry that an invocation is
+// using out of every other thread's reach until that invocation is over.
 
 #include "dsp.hpp"
 #include "ml_types.hpp"
@@ -68,6 +69,10 @@ static_assert(kVactrolBlockSamples == static_cast<int>(kOscInputRowFloats));
 // nothing. A claim then makes its vactrols what the plugin's constructor leaves, so
 // that calcCoeffs has a rateScale to read, and they move by nothing until tuneVactrols
 // gives them their rates.
+//
+// `osc` and `stamp` are the plain mirrors the single-threaded tests inspect. The
+// authoritative owner is the `lease` word at the end; only the thread holding a pin on
+// the entry reads or writes the rest of its fields.
 struct OscState {
     const void* osc;                // the owner; nullptr until the slot is first claimed
     uint64_t stamp;                 // the clock at the owner's last refresh
@@ -94,6 +99,17 @@ struct OscState {
     // below): its input block with the index row at zero. One per oscillator, so voices
     // gated on parallel threads never write into the same block.
     alignas(b203::kOscInputAlign) float gatedBlock[kOscInputFloats];
+    // The lease: one atomic word holding the owner's address in bits 0…47 (zero for a
+    // slot never claimed), the pin count in bits 48…55, and a generation in bits 56…63
+    // that changes on every pin, unpin and claim. Plain storage, accessed only through
+    // std::atomic_ref, so an entry and the table stay trivially copyable. A pin is a
+    // lease a thread must hold before it touches any other field of the entry; a slot
+    // with pins cannot be claimed by another thread. See "The state table" below.
+    uint64_t lease;
+    // True from the voice hook until the timbre-meter hook ends the invocation: the
+    // voice hook keeps its pin across the oscillator call as this invocation's lease.
+    // It is only changed by the voice hook or the terminal hook, each while pinned.
+    bool voiceLease;
 };
 static_assert(std::is_trivially_constructible_v<OscState>);
 static_assert(std::is_trivially_copyable_v<OscState>);
@@ -103,6 +119,7 @@ static_assert(
 );
 // The stepped blocks of an entry are where the block form writes its pairs of 16 bytes.
 static_assert(alignof(OscState) >= 16);
+static_assert(offsetof(OscState, lease) % alignof(uint64_t) == 0);
 
 // The vactrol is the plugin's object: 32 bytes, its members where its code reads and
 // writes them (AaltoOscillator::setSampleRate stores oneOverRate at +0xe4 of the
@@ -132,39 +149,118 @@ static_assert(std::is_trivially_constructible_v<OscTable>);
 static_assert(std::is_trivially_copyable_v<OscTable>);
 
 // ---- The state table -------------------------------------------------------------------------
-
-// The entry of `osc` in `table`: the one it owns already, or one claimed for it now.
-// Only the voice hook claims, once per oscillator invocation.
 //
-// An entry stays its owner's until the owner has not been seen for longer than the
-// window. Then its slot is free to be taken, and the owner, if it returns, finds its
-// values back at zero. So instances that are unloaded, or not processed for a while,
-// give their entries up without being told, and a new oscillator at a freed one's
-// address inherits nothing from it.
+// One table is shared by every plugin instance in the process and may be used by
+// several audio threads at once. Each slot is protected by a lease: an atomic word
+// holding the owner oscillator's address, a pin count and a generation counter (the
+// layout is in OscState). A thread may read or write a slot's values only while it
+// holds a pin on it. Pinning a known owner, releasing a pin and claiming a slot are
+// each one atomic compare-exchange on the lease; nothing waits on a lock.
 //
-// The claim takes the first of these that it can:
-// - the oscillator's own slot, recognised by its pointer; a stale one is reset first;
-// - a slot never claimed, in index order;
-// - a stale slot, in index order;
-// - when every slot is claimed and fresh, the one seen longest ago, the lower index
-//   first when two were seen equally long ago. That is the only case in which an
-//   oscillator that is being processed loses its entry.
-// Every claim stamps the entry with `now` and resets its values. A slot is taken only
-// through one atomic compare-exchange on its pointer, from the pointer that was seen
-// with the stamp that made it a candidate, so a slot that changed under the claim is
-// never taken: a lost exchange tries the next candidate.
+// - The voice hook's acquisition pins the slot for the whole oscillator invocation,
+//   claiming one if needed. It keeps that pin until the timbre-meter hook ends the
+//   invocation. So the entry stays the oscillator's across its call: the gated input
+//   block may safely point into it, and the hooks during and after the core find it.
+// - The hook bodies take a StatePin, an RAII pin. While any pin is held on a slot no
+//   other thread can claim it: reclamation skips every slot with a non-zero pin count.
+//   A lookup that changes nothing (`lookupPinnedState`) pins the entry for the length of
+//   the hook; it moves no stamp, so it cannot keep an entry from going stale.
+// - A new owner claims the first of these slots it can, as the lease stands at its CAS:
+//     1. a slot never claimed (owner zero), in index order;
+//     2. an unpinned stale slot, in index order;
+//     3. an unpinned fresh slot, the one with the oldest stamp, the lower index first
+//        when two stamps are equal.
+//   Pinned slots are never candidates, so an invocation in flight cannot lose its
+//   entry. If every slot is pinned, acquisition fails and touches none of them: the
+//   voice hook runs that call dry, without a gated block or routes. The terminal hook
+//   of an invocation releases its pin, so this needs more than 256 invocations in flight
+//   at the same moment.
+// - The oscillator's own slot is kept, and pinned, without a claim. Its stamp is then
+//   set to `now`; when it was already stale its values are reset first. An entry whose
+//   owner has been absent for longer than the window, or an unpinned entry chosen by
+//   the oldest-stamp rule when the table is full, is given to a new owner reset. So a
+//   new oscillator at a freed one's address inherits nothing once the window has passed.
 //
 // `staleTicks` is the window, in ticks of the clock `now` comes from. 0 means that
 // nothing is stale: its value until the load constructor has set the window, and in a
 // unit test that passes none.
-// No allocation, no lock.
-OscState& stateForAt(OscTable& table, const void* osc, uint64_t now, uint64_t staleTicks);
+// No allocation, no lock, no thread-local storage.
 
-// The entry of `osc` in `table`, or nullptr when it has none. For the three hooks that
-// run after the voice hook of the same oscillator invocation, which has just refreshed
-// the entry. A lookup changes nothing: it moves no stamp, so it cannot keep an entry
-// from going stale, and it never claims.
-// No allocation, no lock.
+// An RAII pin on one table entry. Move-only. While it holds a slot, the slot's owner
+// cannot change and its values cannot be reset by another thread; the destructor
+// releases the pin. The production hooks use this type so that no path returns while
+// still touching an unpinned entry.
+class StatePin {
+public:
+    StatePin() noexcept = default;
+    ~StatePin();
+    StatePin(StatePin&& other) noexcept;
+    StatePin& operator=(StatePin&& other) noexcept;
+    StatePin(const StatePin&) = delete;
+    StatePin& operator=(const StatePin&) = delete;
+
+    OscState* get() const noexcept { return slot_; }
+    OscState& operator*() const noexcept { return *slot_; }
+    OscState* operator->() const noexcept { return slot_; }
+    explicit operator bool() const noexcept { return slot_ != nullptr; }
+
+    // Releases the pin, if any, and empties this object. Safe to call more than once.
+    void reset() noexcept;
+
+private:
+    friend StatePin acquireStateAt(OscTable&, const void*, uint64_t, uint64_t);
+    friend StatePin lookupPinnedState(OscTable&, const void*);
+    friend OscState* acquireVoiceStateAt(OscTable&, const void*, uint64_t, uint64_t);
+
+    explicit StatePin(OscState* slot) noexcept : slot_(slot) {}
+    OscState* disarm() noexcept
+    {
+        OscState* const slot = slot_;
+        slot_ = nullptr;
+        return slot;
+    }
+    OscState* slot_ = nullptr;
+};
+
+// Pins the entry of `osc` in `table`, claiming one for it now if it has none. This is
+// the general acquisition behind serial helpers and tests: it takes one pin, owned by
+// the returned StatePin. It never waits: if every slot is pinned it returns an empty
+// pin. The entry is stamped with `now`, reset at a claim, and reset when the
+// oscillator's own entry was stale.
+// No allocation, no lock, no log, no throw.
+StatePin acquireStateAt(OscTable& table, const void* osc, uint64_t now, uint64_t staleTicks);
+
+// Pins the entry already owned by `osc`, if any, for the life of the returned pin.
+// Never claims, resets, stamps or otherwise changes an entry. This is how the route and
+// meter hooks reach the entry of their oscillator invocation.
+// No allocation, no lock, no log, no throw.
+StatePin lookupPinnedState(OscTable& table, const void* osc);
+
+// The voice hook's acquisition: pins and, if needed, claims the entry of `osc` at `now`,
+// as acquireStateAt does, then leaves the pin held for the whole oscillator invocation
+// (OscState::voiceLease). If an earlier invocation of the same oscillator left its
+// lease held (no terminal hook was called), that earlier pin is dropped and this pin
+// becomes the invocation's, so repeated calls do not accumulate pins. The caller must
+// call releaseVoiceLease once the invocation is over; nullptr means no slot was free
+// and nothing was acquired or changed.
+// No allocation, no lock, no log, no throw.
+OscState* acquireVoiceStateAt(OscTable& table, const void* osc, uint64_t now, uint64_t staleTicks);
+
+// Ends the voice invocation's lease on `st`: releases the invocation pin held since
+// acquireVoiceStateAt, if one is held. Does nothing when `st` has no voice lease. The
+// caller must still hold its own pin while calling this (the timbre-meter hook does),
+// so the entry cannot be reclaimed between this release and the hook's last use.
+// No allocation, no lock, no log, no throw.
+void releaseVoiceLease(OscState& st);
+
+// Serial helpers for tests and quiescent setup only. `lookupState` returns the entry of
+// `osc` or nullptr without pinning it; `stateForAt` takes and releases a pin before it
+// returns. Neither may be used while another thread can claim or reset the table:
+// dereferencing the result without a StatePin held is safe only when the table is
+// quiescent. The audio hooks use acquireVoiceState and lookupPinnedState above.
+// `stateForAt` yields until a pin is available if every slot is pinned; it is never called
+// on the audio path. No allocation, no lock, no thread-local storage.
+OscState& stateForAt(OscTable& table, const void* osc, uint64_t now, uint64_t staleTicks);
 OscState* lookupState(OscTable& table, const void* osc);
 
 // One second in ticks of a clock whose tick is `numer` / `denom` nanoseconds, as
@@ -183,12 +279,20 @@ extern std::atomic<uint64_t> g_staleTicks;
 // the load constructor: the timebase is read there and nowhere else.
 void initStaleWindow();
 
-// The voice hook's way to the entry of `osc`. The clock is read here, once per
+// The voice hook's way to the pinned entry of `osc`. The clock is read here, once per
 // oscillator invocation, and nowhere else on the audio thread. On this machine
 // mach_absolute_time() reads a counter register in user space: no system call, no
 // lock. It has one system call, on the path for a clock the kernel has not
 // calibrated; the kernel has calibrated this machine's (the state byte in the
 // commpage is 3 here), so that path is not taken.
+inline OscState* acquireVoiceState(const void* osc)
+{
+    return acquireVoiceStateAt(
+        g_oscTable, osc, mach_absolute_time(), g_staleTicks.load(std::memory_order_relaxed)
+    );
+}
+
+// The serial form, for tests and quiescent setup. See stateForAt and lookupState.
 inline OscState& stateFor(const void* osc)
 {
     return stateForAt(
@@ -196,11 +300,19 @@ inline OscState& stateFor(const void* osc)
     );
 }
 
-// The later hooks' way to the entry of `osc`: the entry, or nullptr when the
-// oscillator has none. Without an entry they write nothing.
+// The serial raw lookup, for tests and quiescent inspection. Production hooks use the
+// pinned lookup below. Without a pinned entry they write nothing.
 inline OscState* lookupState(const void* osc)
 {
     return lookupState(g_oscTable, osc);
+}
+
+// The later hooks' way to the entry of `osc`: a pin on the entry, or an empty pin when
+// the oscillator has none. Held for the hook's duration; without an entry it writes
+// nothing.
+inline StatePin lookupPinnedState(const void* osc)
+{
+    return lookupPinnedState(g_oscTable, osc);
 }
 
 // Reads osc/fm, osc/am, osc/timbre_mod and osc/index from the parameter store of
@@ -289,12 +401,14 @@ const float* gatedInput(OscState& st, const float* rows);
 // No allocation, no lock, no log, no throw.
 void keepIndexRow(OscState& st, const float* rows);
 
-// The voice hook body: stateFor, refreshOscState, tuneVactrols, keepIndexRow,
+// The voice hook body: acquireVoiceState, refreshOscState, tuneVactrols, keepIndexRow,
 // gatedInput, then the probe dump of the eight rows of the block handed over, which is
 // why the dump comes last: it shows the rows as the oscillator will receive them. It is
-// the only hook that claims an entry and the only one that reads the clock. Returns the
-// block the oscillator is to be called with. `api` is the table the knob values and the
-// vactrol rates are read through. Called from aalto2mod_stub_voice, on the audio thread.
+// the only hook that claims an entry; it reads the clock once per invocation, and it
+// keeps the invocation's pin until the timbre-meter hook releases it. If every entry is
+// pinned, it returns `rows` untouched (dry, as stock). Returns the block the oscillator
+// is to be called with. `api` is the table the knob values and the vactrol rates are
+// read through. Called from aalto2mod_stub_voice, on the audio thread.
 const float*
 onVoiceOscillator(const void* osc, const void* synth, const float* rows, const ml::Api& api);
 
@@ -323,8 +437,9 @@ inline const float* onVoiceOscillator(const void* osc, const void* synth, const 
 // input row (its siblings lie at fixed offsets from sp, which is `frameSp`), `mod`
 // the modulator buffer the core kept, `osc` the oscillator the core ran for, and `api`
 // the table the route's vactrol steps through.
-// The hook finds its entry with lookupState, never claims, and writes nothing while
-// the oscillator has none. With the owner's AM toggle on, the route crossfades the
+// The hook pins its entry with lookupPinnedState for its own duration, never claims, and
+// writes nothing while the oscillator has none. With the owner's AM toggle on, the
+// route crossfades the
 // carrier in place toward the carrier times the modulator, as deep as its vactrol's
 // run over the index row says (applyAm in dsp.cpp); with the toggle off, the default,
 // and the vactrol still at zero, nothing is written. Called from
@@ -340,8 +455,9 @@ void afterCore(
 // (its second argument, the timbre knob's position, 0…1), `mod` the 64 modulator
 // samples the loop has just written, `osc` the oscillator the core runs for, and `api`
 // the table the route's vactrol steps through.
-// The hook finds its entry with lookupState, never claims, and writes nothing while
-// the oscillator has none. With the owner's timbre toggle on, the route adds the
+// The hook pins its entry with lookupPinnedState for its own duration, never claims, and
+// writes nothing while the oscillator has none. With the owner's timbre toggle on, the
+// route adds the
 // modulator to the fold amount in place, around the knob's position and as deep as
 // its vactrol's run over the index row says (applyTimbreMod in dsp.cpp), and folds the
 // block into the entry's timbre meter; with the toggle off, the default, and the
@@ -366,18 +482,21 @@ void timbreMod(float* timbreArg, const float* mod, const void* osc, const ml::Ap
 // The pair belongs to its invocation alone. The hook takes it whether or not it stores
 // it, so nothing of one oscillator invocation shows in the next. It stores only when
 // the plugin's pass ran in this call, which the voice's editor byte says: with the
-// editor closed the meters stand as the plugin leaves them. The hook finds its entry
-// with lookupState, never claims, and writes nothing while the oscillator has none or
-// no pair is waiting. Audio thread: no allocation, no lock, no log, no throw.
+// editor closed the meters stand as the plugin leaves them. The hook pins its entry
+// with lookupPinnedState, never claims, releases the voice invocation's pin first, and
+// writes nothing while the oscillator has none or no pair is waiting. It runs once per
+// invocation regardless of whether the editor is open. Audio thread: no allocation, no
+// lock, no log, no throw.
 void timbreMeter(const void* osc, void* voiceX19);
 
 // ---- How the hook stubs use this --------------------------------------------------------------
 
 // No stub uses an assembly fast path. Each one saves the registers that are live at
-// its site and calls C++: the voice hook claims the oscillator's entry with stateFor,
-// and the three hooks after it look it up with lookupState and read or write it. A stub
-// that needs the oscillator passes it itself: x19 + 0x160 at the voice site and at the
-// timbre-meter site, x22 at the after-core site, x21 at the core-timbre site.
+// its site and calls C++: the voice hook acquires the oscillator's entry with
+// acquireVoiceState and keeps its pin as the invocation lease; the three hooks after it
+// pin the entry with lookupPinnedState, and the timbre-meter hook releases the lease.
+// A stub that needs the oscillator passes it itself: x19 + 0x160 at the voice site and
+// at the timbre-meter site, x22 at the after-core site, x21 at the core-timbre site.
 // The FM gate has no site of its own: it rides on the voice hook (gatedInput).
 
 } // namespace aalto2mod
