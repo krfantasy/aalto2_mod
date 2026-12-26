@@ -1205,9 +1205,9 @@ measured in the harness under the debugger:
   `0x27d24`, and where the prologue copies the synthesizer's byte (`0x22244`,
   `0x22258`).
 - 84 floats of a voice, from `x19 + 0x448c`, read at the 3,001st call of the voice hook,
-  in two builds: commit `2655738`, whose gate zeroed the row in the plugin's block, and
-  the one with the copy. With FM on all 84 are equal. With FM off exactly two differ,
-  the index row's: 0 in the first build and the knob's value in the second.
+  in two builds: commit `d345ef3`, whose gate zeroed the row in the plugin's block, and
+  `a828838`, the one with the copy. With FM on all 84 are equal. With FM off exactly two
+  differ, the index row's: 0 in the first build and the knob's value in the second.
 
 Re-checked the same day for the modulation display, read-only, on the thin slice:
 

@@ -861,8 +861,9 @@ TEST(toggleRect_is_centred_on_the_toggle_and_holds_its_square)
     checkRect(aalto2mod::toggleRect(even, 1), 1.85f, 1.98f, 0.3f, 0.24f);
     checkRect(aalto2mod::toggleRect(even, 2), 2.85f, 1.98f, 0.3f, 0.24f);
 
-    // The caption is no part of it: moving the caption to the other side of the square,
-    // or changing its size, moves nothing.
+    // The caption does not determine the rectangle's geometry: moving it to the other
+    // side of the square, or changing its size, moves nothing. (The rectangle's hit
+    // area still covers the caption as that is laid out; see the layout test below.)
     OscToggleLayout captionMoved = even;
     captionMoved.labelY = 2.7;
     captionMoved.labelTextSize = 0.1;

@@ -22,20 +22,25 @@ be read start to finish:
   and the real parameter units; the AM and timbre routes below then run the plugin's
   own vactrol code, `ml::Vactrol`, rather than a port of it.
 - **The patch.** One added load command pulls a dylib into a copy of the vendor's
-  bundle. Five hooks, at seven sites each checked against the instruction word it
-  expects, hand moments of the plugin's audio and UI paths to the dylib through branch
-  stubs in the binary's own code cave; the patched pages are made writable, changed,
-  and made executable again; the bundle is re-signed ad hoc.
+  bundle. Seven hooks, one at each of seven sites, each checked against the instruction
+  word it expects, hand moments of the plugin's audio and UI paths to the dylib through
+  branch stubs in the binary's own code cave; the patched pages are made writable,
+  changed, and made executable again; the bundle is re-signed ad hoc.
 - **State for the audio thread.** The routes need per-oscillator memory: a lock-free
-  table of 256 entries claimed by one compare-exchange, and on the audio thread no
-  allocation, no lock, no logging, no throwing — ever.
+  table of 256 entries whose owner, pin count and generation share one atomic word. A
+  thread reads or resets an entry only while it holds a pin on it; the voice hook pins
+  its oscillator's entry for the whole invocation, and the timbre-meter hook at the end
+  of its stage releases it. On the audio thread no allocation, no lock, no logging, no
+  throwing — ever.
 - **UI and parameters in a closed binary.** The three toggles are real VST3 parameters
   (automatable, saved in presets) drawn with the plugin's own widget classes, with the
   stock popup — locks and arrows — working.
 - **Proof.** An offline VST3 harness (`harness/`) renders notes through the real modded
-  plugin and the pristine one and compares them bit for bit; the suite pins every claim
-  in this README — the routes, the crossfades, the toggle edges, the state round trips
-  — to a test that runs before any install.
+  plugin and the pristine one and compares them bit for bit; the offline suite pins the
+  behaviour it can exercise — the routes, the crossfades, the toggle edges, the state
+  round trips and the state table's pin and reclamation rules — to tests that run
+  before any install. Live, real-editor and other host checks are marked separately
+  where the README describes them.
 
 The result is three new toggles in a closed commercial binary, installed alongside the
 vendor's plugin, undoable with one script — and, more usefully to the next reader, a
@@ -85,8 +90,10 @@ half the depth, and at zero the AM and timbre routes change nothing.
   dial shows what it shows in the vendor's plugin. Not yet looked at in Live.
 - **On the panel**: three small squares with the captions `am`, `timbre` and `fm`, from
   left to right, in the bottom row of the Complex Oscillator between the MODULATOR and
-  CARRIER labels. The square is the control; clicking its caption does not toggle, as
-  with the stock toggles. No stock widget is moved.
+  CARRIER labels. Each toggle's clickable area is its `bounds`, a 0.29 × 0.28-cell
+  rectangle that covers the caption as well as the square, so clicking on the caption
+  toggles the parameter just as clicking on the square does. The caption is a separate
+  `TextLabel` above the square. No stock widget is moved.
 - **Their popups are as a stock toggle's.** Right-click one for the popup every control
   has. In it `locks` and the two arrows are enabled, as they are for a stock toggle such
   as `loop`: a lock left on keeps a preset from overwriting the parameter, and the
@@ -158,15 +165,17 @@ and run the install and restore scripts on temporary folders. A pass ends with
 `PASSED … FAILED 0` and `OK`.
 
 The suite checks the mod outside Live. In Live 13 Beta the mod was checked on
-2026-12-08, with the build of commit `5a6b627`, the one before the toggles were
-reordered: Live loads the plugin with all five hooks installed, and the page protection
-the hooks need works in Live. Confirmed there by ear and eye: the toggles, the three
-routes, switching AM or timbre during a held note, the saved toggle states and the stock
-presets behave as described above. The commits after that build (`41d689f`'s popups,
-`daf3607`'s vactrol smoother and the changes since, down to the routes stepping the
-plugin's own block form) pass the same offline suite; give each new build the same
-listen in Live before trusting it. Any trouble in Live is undone with
-`tools/restore_original.sh` ("Troubleshooting").
+2026-12-08, with the build of commit `96a5db5`, the one before the toggles were
+reordered: Live loads the plugin with all five hooks that build had installed, and the
+page protection the hooks need works in Live. Confirmed there by ear and eye: the
+toggles, the three routes, switching AM or timbre during a held note, the saved toggle
+states and the stock presets behave as described above. The commits after that build —
+the popups (`f582c3e`), the smoother (`468cc77`), reusing the plugin's `ml::Vactrol`
+(`e444d68`), following the patched mod index (`778c42d`) and stepping the routes'
+vactrols through the plugin's own block form (`4099961`) — pass the same offline
+suite, as do the later changes. Give each new build the same listen in Live before
+trusting it. Any trouble in Live is undone with `tools/restore_original.sh`
+("Troubleshooting").
 
 ## The editor without Live
 
@@ -289,18 +298,27 @@ holds for no other build.
   12 ms at 96 kHz). There the toggle also steps the loudness itself, dry to swept, by
   +43 % in RMS at 48 kHz (+58 % at 44.1 kHz, +36 % at 96 kHz) — the swept sound is
   simply the louder one.
-- **One instance holds four entries of a table of 256.** An entry is reused once its
-  oscillator has not been processed for a second, so loading and unloading instances
-  does not fill the table. More than 64 instances processed at the same time have to
-  share it: an oscillator that loses its entry then starts its AM or timbre crossfade
-  over. One thing remains: an instance that starts within that second at the address
-  of one that had AM or timbre on carries the rest of that fade-out — 27 dB under the
-  dry sound's peak after 200 ms of it, for AM, and out of the output after about
-  thirteen seconds of it, fifteen for timbre at the bottom of its range — and it is
-  heard only if a note sounds in that time.
+- **One instance holds four entries of a table of 256.** Each oscillator invocation pins
+  its entry from the voice hook until the timbre-meter hook at the end of its stage; a
+  pinned entry is never reclaimed or reset by another thread. An unpinned entry is
+  reused once its oscillator has not been processed for a second, so loading and
+  unloading instances does not fill the table. If the table is full of fresh entries,
+  the oldest unpinned one is reused: the oscillator that owned it starts its AM or
+  timbre crossfade over when it is processed again. More than 64 instances in flight at
+  the same moment have to share the table; if all 256 entries are pinned at once, a
+  further voice call runs dry for that invocation — the plugin's own ungated block
+  reaches the oscillator and neither AM nor timbre runs — until it can claim an entry
+  on a later call. (The timbre-meter hook is what releases an invocation's pin; if that
+  hook alone is skipped, the pin is reused and released when the same oscillator next
+  calls the voice hook, or stays if it never does.) Once the window has passed, an entry
+  is given to the next owner reset. One thing remains: an instance that starts within
+  that second at the address of one that had AM or timbre on carries the rest of that
+  fade-out — 27 dB under the dry sound's peak after 200 ms of it, for AM, and out of
+  the output after about thirteen seconds of it, fifteen for timbre at the bottom of
+  its range — and it is heard only if a note sounds in that time.
 - **The toggles are additions to the oscillator panel.** No stock widget is moved.
-  Clicking a caption's text does not toggle: its square is the control, as with the
-  stock toggles.
+  Each toggle's click rectangle covers its caption and its square, so clicking the
+  caption toggles the parameter as clicking the square does.
 - **The modded bundle is signed ad hoc**, not by Madrona Labs: no signature of theirs
   survives a change to the binary.
 - **The place of the VST3 SDK is per machine** (`cmake/vst3sdk.local.cmake`, never
@@ -329,4 +347,9 @@ holds for no other build.
   future. `touch` it and run again.
 
 ## License
-It's Public domain, see [THE-LICENSE.txt](THE-LICENSE.txt).
+No public-domain dedication or express licence grant is made.
+[THE-LICENSE.txt](THE-LICENSE.txt) is the author's disclaimer of copyright and IP
+responsibility: it states that the author does not care how the materials are used. It
+is not a public-domain dedication or a licence grant. Aalto 2 itself is Madrona Labs'
+proprietary software and is not distributed by this repository; this project only
+patches a copy its owner has licensed.

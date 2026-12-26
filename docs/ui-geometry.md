@@ -255,6 +255,10 @@ and comes from none of the seven call sites: it is another kind of widget.
 
 **`bounds` is the hit rectangle, `size` the square drawn inside it.**
 
+- `ToggleButton::processGUIEvent` tests the event against the widget's `bounds`
+  (`0xf0474`–`0xf04a0`), and `TextLabel::processGUIEvent` (`0xe92a4`) does nothing. The
+  click rectangle of each of the three mod toggles covers its caption as well as its
+  square, so clicking that caption toggles the parameter.
 - `bounds` is 0.46 × 0.424 cells for every stock toggle, 36.8 × 33.92 px at 80 px: the
   two view floats above, centred on the toggle's position. `makeInputWidgets` builds it
   as `{pos − ½ · (0.46, 0.424), (0.46, 0.424)}` (0x5bef0–0x5bf10).
