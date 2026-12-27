@@ -16,3 +16,9 @@ Aalto 2
 
 # The local VST3 SDK location: per-machine, never committed.
 cmake/vst3sdk.local.cmake
+
+# Local working notes and release packaging: not part of the repository.
+HANDOFF.md
+aalto2-mod-handoff.md
+docs/superpowers/
+release/
