@@ -190,7 +190,7 @@ TEST(installHook_patches_the_site_and_runs_the_stub)
 
     hooks_test_counter = 0;
     hooks_test_return_target = reinterpret_cast<void*>(&hooks_test_return_here);
-    Cave cave{veneerAddress};
+    Cave cave{veneerAddress, pageAddress + kPageSize};
     const HookSpec spec{
         pageAddress, kMovW0Seven, reinterpret_cast<const void*>(&hooks_test_stub), "test"
     };
@@ -213,7 +213,7 @@ TEST(installHook_patches_the_site_and_runs_the_stub)
     munmap(reinterpret_cast<void*>(pageAddress), kPageSize);
 }
 
-TEST(installHook_skips_and_reports_on_word_mismatch)
+TEST(installHook_skips_a_word_mismatch_without_touching_a_page_or_logging)
 {
     const uintptr_t pageAddress = mapTextPage();
     CHECK(pageAddress != uintptr_t{0});
@@ -223,12 +223,14 @@ TEST(installHook_skips_and_reports_on_word_mismatch)
     startLog();
 
     const uintptr_t veneerAddress = pageAddress + 0x800;
-    Cave cave{veneerAddress};
+    Cave cave{veneerAddress, pageAddress + kPageSize};
     const HookSpec spec{pageAddress, 0xffffffffu, nullptr, "test-mismatch"};
     CHECK(!installHook(spec, cave));
     CHECK_EQ(words[0], kMovW0Seven);
     CHECK_EQ(cave.next, veneerAddress);
-    CHECK_EQ(logText(), std::string("skip test-mismatch\n"));
+    // The caller's "skip test-mismatch" summary is written once, by mod_main.cpp;
+    // installHook itself neither logs nor touches a page.
+    CHECK_EQ(logText(), std::string(""));
     // Nothing was touched: the page is as it was mapped.
     CHECK_EQ(protectionOf(pageAddress), std::string("read execute"));
 
@@ -263,7 +265,7 @@ TEST(installHook_leaves_the_site_page_as_it_was_when_the_veneer_page_is_not_mapp
     CHECK_EQ(protectionOf(hole), std::string("not mapped"));
     startLog();
 
-    Cave cave{hole};
+    Cave cave{hole, hole + kPageSize};
     const HookSpec spec{
         pageAddress, kMovW0Seven, reinterpret_cast<const void*>(&hooks_test_stub), "test-no-veneer"
     };
@@ -305,7 +307,7 @@ TEST(installHook_throws_before_it_touches_a_page_when_the_branch_cannot_be_encod
     CHECK_EQ(protectionOf(veneer), std::string("read write"));
 
     startLog();
-    Cave cave{veneer};
+    Cave cave{veneer, veneer + kPageSize};
     const HookSpec spec{
         site, kMovW0Seven, reinterpret_cast<const void*>(&hooks_test_stub), "test-far"
     };
@@ -346,7 +348,7 @@ TEST(installHook_makes_the_site_page_executable_again_when_the_veneer_page_canno
     allowNoExecute(veneerPage);
     startLog();
 
-    Cave cave{veneerAddress};
+    Cave cave{veneerAddress, veneerPage + kPageSize};
     const HookSpec spec{
         sitePage, kMovW0Seven, reinterpret_cast<const void*>(&hooks_test_stub), "test-no-exec"
     };
@@ -361,9 +363,11 @@ TEST(installHook_makes_the_site_page_executable_again_when_the_veneer_page_canno
         logText(),
         std::string(
             "installHook test-no-exec: cannot restore the veneer page to read-execute, kr 2; "
-            "site word written back, site page read-execute again\n"
+            "site word written back, site page read-execute again; the veneer page is left "
+            "read-write and not executable\n"
         )
     );
+    CHECK_EQ(protectionOf(veneerPage), std::string("read write"));
     CHECK_EQ(cave.next, veneerAddress);
 
     munmap(reinterpret_cast<void*>(sitePage), kPageSize);
@@ -388,7 +392,7 @@ TEST(installHook_says_so_when_the_site_page_cannot_be_made_executable_again)
     CHECK_EQ(protectionOf(sitePage), std::string("read"));
     startLog();
 
-    Cave cave{veneerAddress};
+    Cave cave{veneerAddress, veneerPage + kPageSize};
     const HookSpec spec{
         sitePage, kMovW0Seven, reinterpret_cast<const void*>(&hooks_test_stub), "test-site-stuck"
     };
@@ -404,14 +408,57 @@ TEST(installHook_says_so_when_the_site_page_cannot_be_made_executable_again)
         logText(),
         std::string(
             "installHook test-site-stuck: cannot restore the site page to read-execute, kr 2; "
-            "site word written back; the site page could not be made executable again either, "
-            "kr 2: the code on it cannot run\n"
+            "site word written back, and the site page could not be made executable again "
+            "either, kr 2: the site page is left read-write and its code cannot run\n"
         )
     );
     CHECK_EQ(cave.next, veneerAddress);
 
     munmap(reinterpret_cast<void*>(sitePage), kPageSize);
     munmap(reinterpret_cast<void*>(veneerPage), kPageSize);
+}
+
+TEST(installHook_refuses_a_veneer_that_would_run_past_the_cave)
+{
+    const uintptr_t pageAddress = mapTextPage();
+    CHECK(pageAddress != uintptr_t{0});
+    if (pageAddress == 0)
+        return;
+    volatile uint32_t* const words = reinterpret_cast<volatile uint32_t*>(pageAddress);
+    const uintptr_t veneerAddress = pageAddress + 0x800;
+    const uintptr_t veneerEnd = pageAddress + kPageSize;
+    startLog();
+
+    // Eight bytes of room are not enough for the 16-byte veneer, and a cave past its
+    // end is refused too. Neither touches the site or the pages.
+    for (const Cave& cave : {Cave{veneerAddress, veneerAddress + 8}, Cave{veneerEnd + 16, veneerEnd}}) {
+        Cave copy = cave;
+        const HookSpec spec{
+            pageAddress, kMovW0Seven, reinterpret_cast<const void*>(&hooks_test_stub), "test-cave-full"
+        };
+        CHECK(!installHook(spec, copy));
+        CHECK_EQ(copy.next, cave.next);
+        CHECK_EQ(words[0], kMovW0Seven);
+        CHECK_EQ(protectionOf(pageAddress), std::string("read execute"));
+    }
+    CHECK_EQ(
+        logText(),
+        std::string(
+            "installHook test-cave-full: no room in the code cave for a veneer\n"
+            "installHook test-cave-full: no room in the code cave for a veneer\n"
+        )
+    );
+
+    // Exactly one veneer of room is enough.
+    Cave exact{veneerAddress, veneerAddress + 16};
+    const HookSpec spec{
+        pageAddress, kMovW0Seven, reinterpret_cast<const void*>(&hooks_test_stub), "test-cave-exact"
+    };
+    CHECK(installHook(spec, exact));
+    CHECK_EQ(exact.next, veneerAddress + 16);
+    CHECK_EQ(protectionOf(pageAddress), std::string("read execute"));
+
+    munmap(reinterpret_cast<void*>(pageAddress), kPageSize);
 }
 
 // ---- The probe of the page protection
@@ -476,9 +523,11 @@ TEST(protectionChangesWork_is_false_on_a_page_that_cannot_be_executable_again)
     CHECK_EQ(
         logText(),
         std::string(
-            "the page protection cannot be changed: cannot make the page executable again, kr 2\n"
+            "the page protection cannot be changed: cannot make the page executable again, "
+            "kr 2; the page is left read-write and not executable\n"
         )
     );
+    CHECK_EQ(protectionOf(pageAddress), std::string("read write"));
 
     munmap(reinterpret_cast<void*>(pageAddress), kPageSize);
 }

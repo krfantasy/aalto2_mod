@@ -9,6 +9,7 @@
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 
+#include <atomic>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -46,14 +47,30 @@ mach_vm_address_t pageOf(uintptr_t address)
     return static_cast<mach_vm_address_t>(address) & ~(kPageSize - 1);
 }
 
-// True when the LC_LOAD_DYLIB command names a dylib whose install name ends in `suffix`.
-bool namesDylibEndingIn(const load_command* command, const char* suffix)
+// True when the LC_LOAD_DYLIB command, of `cmdsize` bytes, names a dylib whose install
+// name ends in `suffix`. Every read is bounded by the command's own size: the Mach-O
+// header and its command list are image data, so a malformed command is refused rather
+// than read past.
+bool namesDylibEndingIn(const load_command* command, uint32_t cmdsize, const char* suffix)
 {
+    if (cmdsize < sizeof(dylib_command)) {
+        return false;
+    }
     const auto* dylib = reinterpret_cast<const dylib_command*>(command);
-    const char* name = reinterpret_cast<const char*>(dylib) + dylib->dylib.name.offset;
-    const size_t nameLength = std::strlen(name);
+    const uint32_t nameOffset = dylib->dylib.name.offset;
+    if (nameOffset < sizeof(dylib_command) || nameOffset >= cmdsize) {
+        return false;
+    }
+    const char* const name = reinterpret_cast<const char*>(command) + nameOffset;
+    const size_t maxLength = static_cast<size_t>(cmdsize) - nameOffset;
+    const void* const terminator = std::memchr(name, '\0', maxLength);
+    if (terminator == nullptr) {
+        return false;
+    }
+    const size_t nameLength = static_cast<const char*>(terminator) - name;
     const size_t suffixLength = std::strlen(suffix);
-    return nameLength >= suffixLength && std::strcmp(name + nameLength - suffixLength, suffix) == 0;
+    return nameLength >= suffixLength &&
+           std::memcmp(name + nameLength - suffixLength, suffix, suffixLength) == 0;
 }
 
 // The first loaded Mach-O 64 image that carries the 2.0.3 arm64 UUID and depends on
@@ -70,22 +87,32 @@ uintptr_t findPluginImageBase()
         }
         bool uuidMatches = false;
         bool dependsOnMod = false;
-        const load_command* command = reinterpret_cast<const load_command*>(header + 1);
+        const char* const commands = reinterpret_cast<const char*>(header + 1);
+        const size_t commandsSize = static_cast<size_t>(header->sizeofcmds);
+        const char* cursor = commands;
         for (uint32_t cmd = 0; cmd < header->ncmds; ++cmd) {
-            if (command->cmdsize < sizeof(load_command)) {
+            if (static_cast<size_t>(cursor - commands) > commandsSize ||
+                commandsSize - static_cast<size_t>(cursor - commands) < sizeof(load_command)) {
+                break; // truncated or malformed commands; stop reading this image
+            }
+            const auto* command = reinterpret_cast<const load_command*>(cursor);
+            const uint32_t cmdsize = command->cmdsize;
+            if (cmdsize < sizeof(load_command) ||
+                cmdsize > commandsSize - static_cast<size_t>(cursor - commands)) {
                 break; // malformed commands; stop reading this image
             }
             if (command->cmd == LC_UUID) {
-                const auto* uuid = reinterpret_cast<const uuid_command*>(command);
-                uuidMatches =
-                    std::memcmp(uuid->uuid, b203::kArm64Uuid, sizeof b203::kArm64Uuid) == 0;
+                if (cmdsize >= sizeof(uuid_command)) {
+                    const auto* uuid = reinterpret_cast<const uuid_command*>(command);
+                    uuidMatches =
+                        std::memcmp(uuid->uuid, b203::kArm64Uuid, sizeof b203::kArm64Uuid) == 0;
+                }
             }
-            else if (command->cmd == LC_LOAD_DYLIB && namesDylibEndingIn(command, kModDylibName)) {
+            else if (command->cmd == LC_LOAD_DYLIB &&
+                     namesDylibEndingIn(command, cmdsize, kModDylibName)) {
                 dependsOnMod = true;
             }
-            command = reinterpret_cast<const load_command*>(
-                reinterpret_cast<const char*>(command) + command->cmdsize
-            );
+            cursor += cmdsize;
         }
         if (uuidMatches) {
             if (dependsOnMod) {
@@ -130,7 +157,7 @@ bool protectionChangesWork(uintptr_t address)
     if (kr != KERN_SUCCESS) {
         logLine(
             "the page protection cannot be changed: cannot make the page executable again, kr " +
-            std::to_string(kr)
+            std::to_string(kr) + "; the page is left read-write and not executable"
         );
         return false;
     }
@@ -145,17 +172,26 @@ bool installHook(const HookSpec& spec, Cave& cave)
     void* const veneerMemory = reinterpret_cast<void*>(cave.next);
 
     // 1. The word check runs first, so that a wrong build is left completely untouched.
+    //    The caller logs the "skip" summary for a false result.
     if (*site != spec.expectedWord) {
-        logLine(std::string("skip ") + spec.name);
         return false;
     }
 
-    // 2. The branch word, before any page is touched. Encoding it can throw, and a
+    // 2. A cave with no room for another veneer is refused before any page is touched.
+    if (cave.end < cave.next || cave.end - cave.next < kVeneerBytes) {
+        logLine(
+            std::string("installHook ") + spec.name +
+            ": no room in the code cave for a veneer"
+        );
+        return false;
+    }
+
+    // 3. The branch word, before any page is touched. Encoding it can throw, and a
     //    throw after a page was made writable would leave that page writable, with
     //    nothing said.
     const uint32_t branch = encodeBranch(spec.site, cave.next);
 
-    // 3. Writable private copies of the two pages, one call when they share a page. The
+    // 4. Writable private copies of the two pages, one call when they share a page. The
     //    veneer page is made writable first and the site page last, so that if any later
     //    step fails, the site page is the one still writable and the original word can
     //    be written back.
@@ -185,7 +221,8 @@ bool installHook(const HookSpec& spec, Cave& cave)
                 (undone == KERN_SUCCESS
                      ? "; the veneer page is read-execute again"
                      : "; and the veneer page could not be made executable again, kr " +
-                           std::to_string(undone) + ": the code on it cannot run")
+                           std::to_string(undone) +
+                           ": the veneer page is left read-write and the code on it cannot run")
             );
         }
         else {
@@ -197,7 +234,7 @@ bool installHook(const HookSpec& spec, Cave& cave)
         return false;
     }
 
-    // 4. Write the veneer and the branch, then flush the instruction cache over both.
+    // 5. Write the veneer and the branch, then flush the instruction cache over both.
     veneer[0] = kLdrX16Literal8;
     veneer[1] = kBrX16;
     *reinterpret_cast<volatile uint64_t*>(veneer + 2) = reinterpret_cast<uintptr_t>(spec.stub);
@@ -205,7 +242,7 @@ bool installHook(const HookSpec& spec, Cave& cave)
     sys_icache_invalidate(veneerMemory, kVeneerBytes);
     sys_icache_invalidate(siteMemory, kBranchBytes);
 
-    // 5. Restore read-execute. The site page is restored last, so when a restore fails
+    // 6. Restore read-execute. The site page is restored last, so when a restore fails
     //    the site page is the one still writable and the original word can be written
     //    back into it. It is made executable again whatever failed: code around the site
     //    has to keep running, whether or not the veneer could be made executable.
@@ -222,8 +259,12 @@ bool installHook(const HookSpec& spec, Cave& cave)
         else {
             // Nothing more can be done for this page: the host will fault on the first
             // instruction it fetches from it.
-            line += "; the site page could not be made executable again either, kr " +
-                    std::to_string(siteAgain) + ": the code on it cannot run";
+            line += ", and the site page could not be made executable again either, kr " +
+                    std::to_string(siteAgain) +
+                    ": the site page is left read-write and its code cannot run";
+        }
+        if (std::strcmp(which, "veneer") == 0) {
+            line += "; the veneer page is left read-write and not executable";
         }
         logLine(line);
     };
@@ -240,15 +281,26 @@ bool installHook(const HookSpec& spec, Cave& cave)
         return false;
     }
 
-    // 6. Only a fully installed hook consumes a veneer slot.
+    // 7. Only a fully installed hook consumes a veneer slot.
     cave.next += kVeneerBytes;
     return true;
 }
 
 uintptr_t pluginImageBase()
 {
-    // Called at library load, never on the audio thread; the walk runs once.
-    static const uintptr_t base = findPluginImageBase();
+    // Called at library load and from the constructors that need the unslid base. A
+    // found base is kept; a zero is not cached, so a call made before the plugin is
+    // loaded does not hide it for the rest of the process. The successful walk runs
+    // once, before any audio thread can call this.
+    static std::atomic<uintptr_t> cached{0};
+    uintptr_t base = cached.load(std::memory_order_acquire);
+    if (base != 0) {
+        return base;
+    }
+    base = findPluginImageBase();
+    if (base != 0) {
+        cached.store(base, std::memory_order_release);
+    }
     return base;
 }
 

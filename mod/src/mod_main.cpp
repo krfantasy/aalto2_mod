@@ -37,9 +37,10 @@ void aalto2mod_stub_move_list();
 namespace {
 
 // The one code cave, started at the executable tail of the plugin (b203::kCaveAddr)
-// once the plugin image is found. Every hook this dylib installs takes the next 16
-// bytes of it; installHook advances it only after a successful install.
-aalto2mod::Cave g_cave{0};
+// once the plugin image is found, and ending at kCaveEnd. Every hook this dylib
+// installs takes the next 16 bytes of it; installHook advances it only after a
+// successful install and refuses one that would run past the end.
+aalto2mod::Cave g_cave{0, 0};
 
 // The params hook is the foundation of the mod: without it the three parameters do
 // not exist and running the stock constructor is the safe state. The hooks of the
@@ -61,6 +62,8 @@ void installHooks()
         return;
     }
     g_cave.next = base + aalto2mod::b203::kCaveAddr;
+    g_cave.end = base + aalto2mod::b203::kCaveEnd;
+    static_assert(aalto2mod::b203::kCaveEnd > aalto2mod::b203::kCaveAddr);
 
     // The cave holds no code yet, so this is where to find out whether the two protection
     // changes a hook needs can be made at all. A failure here costs nothing, and it would
@@ -82,9 +85,9 @@ void installHooks()
         reinterpret_cast<const void*>(&aalto2mod_stub_ctor), "params"
     };
     g_paramsInstalled = aalto2mod::installHook(spec, g_cave);
-    // installHook logs the detail of a failure itself ("skip params" on a word
-    // mismatch, the mach_vm_protect error otherwise); this line is the one answer to
-    // "did it install?".
+    // installHook logs the detail of a protection or cave failure itself; a word
+    // mismatch is silent there. This line is the one answer to "did it install?", and
+    // the one "skip <name>" line a skipped hook writes.
     aalto2mod::logLine(g_paramsInstalled ? "installed params" : "skip params");
 
     // The plugin-call table initialises itself on first use: do that here, on the

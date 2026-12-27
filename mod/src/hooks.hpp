@@ -17,9 +17,11 @@ struct HookSpec {
 };
 
 // The code cave. `next` is where the next veneer goes and advances 16 bytes per
-// installed hook. Production starts it at pluginImageBase() + b203::kCaveAddr.
+// installed hook; `end` is one past the last byte of the cave, so no veneer is written
+// past the tail of __TEXT. Production sets it from b203::kCaveAddr and kCaveEnd.
 struct Cave {
     uintptr_t next;
+    uintptr_t end;
 };
 
 // The ARM64 B instruction that jumps from `from` to `to`: a 26-bit signed offset in
@@ -30,22 +32,26 @@ uint32_t encodeBranch(uintptr_t from, uintptr_t to);
 
 // Replaces the word at spec.site with a branch to a fresh veneer at cave.next, and the
 // veneer with a jump to spec.stub. Compares the site word first: when it does not
-// match spec.expectedWord, nothing is touched, "skip <name>" is logged and false is
-// returned. cave.next advances only after a successful install.
+// match spec.expectedWord, nothing is touched, nothing is logged and false is returned;
+// the caller logs the "skip <name>" summary. A cave without room for another 16-byte
+// veneer is refused before any page is touched, with a log line. cave.next advances
+// only after a successful install.
 //
 // A protection call that fails makes it return false, with a log line naming the call
 // and the kernel's error, and leaves what it can of the pages as it found them: the
-// site word goes back, and the site page is made executable again. Only when the
-// kernel refuses that last change does a page stay as it should not be, and the log
-// says so.
+// site word goes back, and the site page is made executable again. A page whose
+// executable protection the kernel refuses cannot be restored by this process; the
+// log then says explicitly that it is left read-write and cannot run.
 //
 // Runs at library load only, never on the audio thread, so it may log.
 bool installHook(const HookSpec& spec, Cave& cave);
 
 // True when the two protection changes a hook needs can be made on the page that holds
-// `address`: writable, and executable again afterwards. Tries them there and leaves the
-// page as it was; nothing is written. False, with a log line naming the failing change
-// and its kernel error, when either fails.
+// `address`: writable, and executable again afterwards. Tries them there and, when both
+// work, leaves the page as it was; nothing is written. False, with a log line naming the
+// failing change and its kernel error, when either fails. If the first change fails the
+// page is untouched; if the kernel refuses the executable restore the page is left
+// read-write and not executable, and the log says so.
 //
 // The load constructor runs this on the code cave before the first hook is installed,
 // and installs none when it fails. The cave holds no code, so a failure there costs
