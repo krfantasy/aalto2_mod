@@ -110,9 +110,11 @@ confirm_real_folder() {
     esac
 }
 
-# A former run that stopped leaves one of the temporary names behind. Nothing of it is
-# touched by a new run: the user is told what is there and what to do with it.
-check_no_leftovers() {
+# A former run that stopped can leave one of the temporary names in the plugin folder
+# behind. Nothing of it is touched by a new run: the user is told what is there and what
+# to do with it. Restore checks this pair even when the original is already in place, so
+# a leftover from a stopped run is never silently passed over.
+check_no_plugin_leftovers() {
     if [ -e "$NEW" ] || [ -L "$NEW" ]; then
         die "A former run stopped before it put this copy in place:
     $NEW
@@ -132,11 +134,21 @@ Put it back with:
     mv \"$OLD\" \"$TARGET\"
 then run this again. Nothing was changed."
     fi
+}
+
+# The same for the temporary name of the backup copy, which only an install makes.
+check_no_backup_leftover() {
     if [ -e "$BACKUP_NEW" ] || [ -L "$BACKUP_NEW" ]; then
         die "A former run stopped before its backup copy was complete:
     $BACKUP_NEW
 Remove it and run this again. Nothing was changed."
     fi
+}
+
+# Both checks, for an install and for a restore that has real work to do.
+check_no_leftovers() {
+    check_no_plugin_leftovers
+    check_no_backup_leftover
 }
 
 # ---- Root rights ----------------------------------------------------------------------------
@@ -192,8 +204,12 @@ MAKING_BACKUP=0
 
 # After the first rename, puts the previous bundle back and removes the copy: what a run
 # does that cannot go on. Nothing to do once it is done, or when there was no previous
-# bundle. Fails, and says where the previous bundle is, when it cannot be moved back.
+# bundle. Returns 0 when everything is back as it was; 1 when the previous bundle could
+# not be moved back (it is named, where it is); 2 when the previous bundle is back (when
+# there was one) but the copy could not be removed (it is named, where it is). Both
+# messages go to stderr.
 put_previous_back() {
+    result=0
     if [ -e "$OLD" ] && [ ! -e "$TARGET" ] && [ ! -L "$TARGET" ]; then
         privileged mv "$OLD" "$TARGET" || {
             printf '\nThe previous bundle could not be put back. It is kept at:
@@ -202,13 +218,14 @@ put_previous_back() {
             return 1
         }
     fi
-    if [ -e "$NEW" ] && ! privileged rm -rf "$NEW"; then
+    if { [ -e "$NEW" ] || [ -L "$NEW" ]; } && ! privileged rm -rf "$NEW"; then
         printf '\nThe copy that was not put in place is left at:
     %s
 Remove it, then run this again.
 ' "$NEW" >&2
+        result=2
     fi
-    return 0
+    return "$result"
 }
 
 # The exit trap. What a run that stops leaves is undone as far as that is safe: a copy
@@ -280,14 +297,44 @@ Nothing in the folder was changed."
     fi
     say "Putting the new bundle in place"
     privileged mv "$NEW" "$TARGET" || {
-        put_previous_back &&
-            die "The new bundle could not be moved into place (the lines above say why).
-The previous bundle is back where it was: the folder is as it was." ||
-            die "The new bundle could not be moved into place, and the previous bundle
+        if put_previous_back; then
+            result=0
+        else
+            result=$?
+        fi
+        case $result in
+            0)
+                STAGED=0
+                die "The new bundle could not be moved into place (the lines above say why).
+The previous bundle is back where it was: the folder is as it was."
+                ;;
+            1)
+                # Leave STAGED=2: the exit trap retries putting the previous bundle back.
+                die "The new bundle could not be moved into place, and the previous bundle
 could not be put back. It is kept at:
     $OLD
 Put it back with:
     mv \"$OLD\" \"$TARGET\""
+                ;;
+            *)
+                # What was in the folder before is back (or there was nothing); only the
+                # copy was left. Do not try again from the exit trap: the message says
+                # where to remove it.
+                STAGED=0
+                if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then
+                    die "The new bundle could not be moved into place. The previous bundle is
+back where it was, but the copy that was not put in place could not be removed and is
+left at:
+    $NEW
+Remove it, then run this again."
+                else
+                    die "The new bundle could not be moved into place, and the copy that was
+not put in place could not be removed and is left at:
+    $NEW
+There was no previous bundle in the folder. Remove the copy, then run this again."
+                fi
+                ;;
+        esac
     }
     STAGED=3
 

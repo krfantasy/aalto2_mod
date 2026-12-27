@@ -83,6 +83,11 @@ MV_REFUSES_THE_BACKUP_MOVE = """#!/bin/sh
 case "$1" in *.orig.aalto2mod-new) echo "the backup's move refused" >&2; exit 1 ;; esac
 exec /bin/mv "$@"
 """
+# rm as it is, except that it refuses to remove the temporary copy in the plugin folder.
+RM_REFUSES_THE_COPY = """#!/bin/sh
+case "$*" in *"Aalto 2.vst3.aalto2mod-new"*) echo "the copy could not be removed" >&2; exit 1 ;; esac
+exec /bin/rm "$@"
+"""
 # cmp as it is, except that the dylib inside build/modded is never the built one. Each
 # call is recorded in cmp.log beside the stand-in, arguments on one line.
 CMP_DYLIB_DIFFERS = """#!/bin/sh
@@ -165,6 +170,13 @@ class ScriptTests(unittest.TestCase):
         (self.backup_new / "Contents").mkdir(parents=True)
         (self.backup_new / "Contents" / "part of a copy").write_bytes(b"\0" * 4096)
         return self.backup_new
+
+    def put_plugin_leftover(self, suffix: str) -> Path:
+        """A temporary name a stopped run left in the plugin folder."""
+        leftover = self.folder / (BUNDLE + suffix)
+        leftover.mkdir()
+        (leftover / "part of a bundle").write_bytes(b"\0" * 128)
+        return leftover
 
     def make_read_only(self, path: Path) -> None:
         """`path` cannot be changed or removed by the user any more, as a root-owned
@@ -387,6 +399,25 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual(self.tree(self.folder), before)
         self.assertEqual(self.sudo_calls(), [])
 
+    def test_restore_with_nothing_to_do_reports_plugin_folder_leftovers(self):
+        """Already restored is not a reason to pass over what a stopped run left beside
+        the original: both temporary names in the plugin folder are refused and kept."""
+        for suffix in (".aalto2mod-new", ".aalto2mod-old"):
+            with self.subTest(suffix=suffix):
+                if self.target.exists():
+                    shutil.rmtree(self.target)
+                self.put("vendor")
+                leftover = self.put_plugin_leftover(suffix)
+                before = self.tree(self.folder)
+                run = self.restore()
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("former run", run.output)
+                self.assertIn(str(leftover), run.output)
+                self.assertIn("Nothing was changed", run.output)
+                self.assertEqual(self.tree(self.folder), before)
+                self.assertEqual(self.sudo_calls(), [])
+                shutil.rmtree(leftover)
+
     # ---- A step that fails ---------------------------------------------------
 
     def test_install_stops_when_its_copy_does_not_pass_the_check(self):
@@ -432,9 +463,9 @@ class ScriptTests(unittest.TestCase):
     # ---- What is installed is the built dylib, and its hash can be said ------------------
 
     def test_install_refuses_when_the_dylib_inside_build_modded_is_not_the_built_one(self):
-        """tools/bundles.py goes by dates: it rebuilds build/modded when the bundle is
-        older than the dylib. A date can be wrong, so the dylib inside the bundle is
-        compared with the built one before anything is exchanged."""
+        """tools/bundles.py rebuilds build/modded when its content stamp does not match
+        the built inputs. As a final guard the dylib inside the bundle is also compared
+        with the built one byte for byte before anything is exchanged."""
         self.put("vendor")
         before = self.tree(self.folder)
         self.stand_in("cmp", CMP_DYLIB_DIFFERS)
@@ -491,6 +522,48 @@ class ScriptTests(unittest.TestCase):
         self.assertIn("back where it was", run.output)
         self.assertEqual(self.tree(self.folder), before)
         self.assertEqual(self.names(self.folder), [BUNDLE])
+
+    def test_previous_bundle_is_back_but_a_copy_that_cannot_be_removed_is_reported(self):
+        """The second rename fails and the previous bundle is put back, but the copy left
+        behind cannot be removed. The run must not claim the folder is exactly as it was:
+        it says the copy is still there and where it is."""
+        self.put("vendor")
+        self.assertEqual(self.install().returncode, 0)
+        before = self.tree(self.target)
+        self.stand_in("mv", MV_REFUSES_SECOND_RENAME)
+        self.stand_in("rm", RM_REFUSES_THE_COPY)
+        run = self.restore()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("could not be moved into place", run.output)
+        self.assertIn("previous bundle is", run.output)
+        self.assertIn("back where it was", run.output)
+        self.assertIn("could not be removed", run.output)
+        new = self.folder / (BUNDLE + ".aalto2mod-new")
+        self.assertIn(str(new), run.output)
+        self.assertNotIn("folder is as it was", run.output)
+        # The previous (modded) bundle is back and complete; the refused copy is still
+        # under its temporary name, and the backup is untouched.
+        self.assertEqual(self.tree(self.target), before)
+        self.assertTrue(new.is_dir())
+        self.assertFalse(self.old.exists())
+        self.assertEqual(sha256(self.backup / EXECUTABLE), bundles.WHOLE_SHA256)
+
+    def test_fresh_install_that_cannot_remove_its_copy_does_not_claim_a_previous_bundle(self):
+        """There was no bundle in the folder before: a failed second rename and a failed
+        removal of the copy must say so, and not claim a previous bundle was restored."""
+        self.folder.mkdir()
+        self.stand_in("mv", MV_REFUSES_SECOND_RENAME)
+        self.stand_in("rm", RM_REFUSES_THE_COPY)
+        run = self.install()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("could not be moved into place", run.output)
+        self.assertIn("There was no previous bundle in the folder", run.output)
+        self.assertNotIn("previous bundle is back", run.output)
+        new = self.folder / (BUNDLE + ".aalto2mod-new")
+        self.assertIn(str(new), run.output)
+        self.assertTrue(new.is_dir())
+        self.assertEqual(self.names(self.folder), [new.name])
+        self.assertFalse(self.backup.exists())
 
     # ---- The temporary backup copy ---------------------------------------------------------
 

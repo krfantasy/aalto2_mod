@@ -25,6 +25,12 @@ set -- $kinds
 kind=$1
 backup_kind=$2
 
+# A leftover copy or previous bundle in the plugin folder is reported even when the
+# original is already in place: "nothing to do" must not hide something a stopped run
+# left beside it. The backup folder's leftover is checked below, only when this run is
+# going to do the work; a no-op restore never touches that folder.
+check_no_plugin_leftovers
+
 case $kind in
     vendor)
         # Its whole binary has the vendor's SHA-256: it is the original.
@@ -58,7 +64,7 @@ back. Nothing was changed."
         ;;
 esac
 
-check_no_leftovers
+check_no_backup_leftover
 
 say "This script puts the original Aalto 2 back into this folder:"
 note "$DIR"
