@@ -5,6 +5,7 @@
 #include "move_list.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <initializer_list>
 #include <new>
@@ -281,6 +282,74 @@ TEST(addModParamsToMoveList_leaves_a_list_with_impossible_pointers_as_it_is)
         CHECK(samePointers(list, pointers));
     }
     CHECK_EQ(lines.size(), sizeof broken / sizeof broken[0]);
+}
+
+TEST(addModParamsToMoveList_leaves_a_list_that_does_not_span_whole_paths_as_it_is)
+{
+    // Addresses that are non-null and in order, but not aligned for a path or not spanning
+    // whole ml::Path elements: a begin one byte in, an end or a capacity in the middle of
+    // a path. Such a list was not made by the plugin's vector, and measuring it by pointer
+    // subtraction would leave a remainder.
+    alignas(Path) unsigned char storage[3 * sizeof(Path)] = {};
+    auto* const bytes = storage;
+    const auto at = [bytes](size_t offset) { return reinterpret_cast<Path*>(bytes + offset); };
+    const MoveList broken[] = {
+        // begin one byte into a path: the spans are whole paths, but no Path stands there.
+        MoveList{at(1), at(1 + sizeof(Path)), at(1 + 2 * sizeof(Path))},
+        // end in the middle of the first path, capacity in the middle of the last.
+        MoveList{at(0), at(sizeof(Path) / 2), at(2 * sizeof(Path) - 1)},
+        // begin and end whole, capacity one byte past a whole path.
+        MoveList{at(0), at(sizeof(Path)), at(2 * sizeof(Path) + 1)},
+        // end one byte into the second path, capacity one byte into the third.
+        MoveList{at(0), at(sizeof(Path) + 1), at(2 * sizeof(Path) + 1)},
+    };
+    std::vector<std::string> lines;
+    const LogSink log = [&](const std::string& line) { lines.push_back(line); };
+
+    for (const MoveList& pointers : broken) {
+        MoveList list = pointers;
+        aalto2mod::addModParamsToMoveList(aalto2mod::ml::fakeApi(), &list, log);
+        // Untouched, so that nothing is ever read through them, allocated or freed.
+        CHECK(samePointers(list, pointers));
+    }
+    CHECK_EQ(lines.size(), sizeof broken / sizeof broken[0]);
+    for (const std::string& line : lines) {
+        CHECK_EQ(line, std::string("move-list: no list of parameters to add to; nothing added"));
+    }
+}
+
+TEST(addModParamsToMoveList_rejects_a_list_whose_growth_would_overflow_size_t)
+{
+    // A small real list, osc/mod_out then gate/level, whose capacity pointer claims a span
+    // too large to double: 2^63 bytes, half the address space and a whole number of
+    // paths, so the span passes the shape checks. Twice its capacity times sizeof(Path)
+    // would wrap size_t, so an unchecked allocation would come out tiny. The capacity is a
+    // synthetic address: the walk reads only begin to end, and the list must be rejected
+    // before anything is allocated, freed or read through it.
+    Path storage[2] = {
+        aalto2mod::ml::makePath("osc/mod_out"), aalto2mod::ml::makePath("gate/level")
+    };
+    const uintptr_t beginAt = reinterpret_cast<uintptr_t>(storage);
+    const uintptr_t hugeCapAt = beginAt + (uintptr_t{1} << 63);
+    const MoveList pointers{storage, storage + 2, reinterpret_cast<Path*>(hugeCapAt)};
+    MoveList list = pointers;
+    std::vector<std::string> lines;
+    const LogSink log = [&](const std::string& line) { lines.push_back(line); };
+
+    // The address survives the trip into the list as it is, so the rejection below is the
+    // growth guard's and not the shape checks': the span is a whole number of paths, in
+    // order and aligned.
+    CHECK_EQ(reinterpret_cast<uintptr_t>(pointers.cap), hugeCapAt);
+    CHECK_EQ((hugeCapAt - beginAt) % sizeof(Path), uintptr_t{0});
+
+    aalto2mod::addModParamsToMoveList(aalto2mod::ml::fakeApi(), &list, log);
+
+    // Untouched, with the rejection line an impossible list gets.
+    CHECK(samePointers(list, pointers));
+    CHECK_EQ(
+        lines,
+        (Lines{"move-list: no list of parameters to add to; nothing added"})
+    );
 }
 
 TEST(addModParamsToMoveList_takes_a_path_of_no_path_size_as_no_match)

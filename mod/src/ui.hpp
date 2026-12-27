@@ -98,26 +98,34 @@ inline const WidgetNode* nextWidgetNode(const WidgetNode* node)
     return parent;
 }
 
-// What a walk stepped through, and the node count the tree claims for itself. The two
-// agree once the end node was reached.
+// What a walk stepped through, the node count the tree claims for itself, and how it
+// ended. `reachedEnd` is true when the walk ended at the tree's end node. A walk stopped
+// before it has `hitNodeBound` true when the node count the tree claims stopped it, and
+// false when a null link did, which a malformed tree can do. A walk stopped by the bound
+// can still have walked as many nodes as the tree claims; reachedEnd tells the two apart.
 struct WidgetWalk {
     size_t nodes;
     uint64_t treeSize;
+    bool reachedEnd;
+    bool hitNodeBound;
 };
 
 // Calls visit(widget), in key order, for every node of `collection` that holds a widget,
 // and returns what it walked. A node without one is stepped over. A collection nothing
-// was ever added to holds a null Tree and is walked zero times. The walk ends at the end
-// node, and never takes more steps than the node count the tree claims. That bound is
-// on the steps only: inside one step, the descent to the leftmost node and the climb up
-// from a parent follow the tree's pointers as far as those go, without a limit of
+// was ever added to holds a null Tree and is walked zero times; that counts as complete,
+// with `reachedEnd` true and `hitNodeBound` false. A walk of a real tree ends at the end
+// node, and never takes more steps than the node count the tree claims; `reachedEnd` and
+// `hitNodeBound` say whether the end node, the bound or a null link ended it. That bound
+// is on the steps only: inside one step, the descent to the leftmost node and the climb
+// up from a parent follow the tree's pointers as far as those go, without a limit of
 // their own.
 template <class Visitor> WidgetWalk forEachWidget(const void* collection, Visitor&& visit)
 {
     const auto* const* slot = static_cast<const WidgetTree* const*>(collection);
     const WidgetTree* tree = *slot;
     if (tree == nullptr) {
-        return {0, 0};
+        // Nothing was ever added: there is no tree whose end node could be missed.
+        return {0, 0, true, false};
     }
     const auto* end = reinterpret_cast<const WidgetNode*>(&tree->root);
     const auto* node = static_cast<const WidgetNode*>(tree->begin);
@@ -129,7 +137,11 @@ template <class Visitor> WidgetWalk forEachWidget(const void* collection, Visito
             visit(node->widget);
         }
     }
-    return {nodes, tree->size};
+    // The loop leaves at the end node, on the node count the tree claims, or on a null
+    // link. Only the last two stop the walk short; hitNodeBound tells them apart.
+    const bool reachedEnd = node == end;
+    const bool hitNodeBound = !reachedEnd && node != nullptr;
+    return {nodes, tree->size, reachedEnd, hitNodeBound};
 }
 
 // ---- the properties of a widget -------------------------------------------------------------
@@ -174,7 +186,8 @@ bool uiProbeEnabled();
 // the size and the offset of a label. With the UI probe on it also writes one line per
 // widget with a text in the collection at *(view + 8) + 0x218 and one per widget with a
 // param in the one at + 0x210, each collection followed by a count: how many of its
-// widgets were written, how many nodes were walked and how many the tree claims.
+// widgets were written, how many nodes were walked, how many the tree claims and how the
+// walk ended — at the end node, at the node bound or on a null link.
 void logOscPanelGeometry(
     const ml::Api& api, const void* view, const void* rect, const LogSink& log
 );

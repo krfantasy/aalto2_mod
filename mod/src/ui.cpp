@@ -119,6 +119,8 @@ std::string rectText(const Rect& rect)
 // Walks the collection at `offset` from `owner` and writes one line per widget that
 // `describe` has something to say about, then the count line. The offset is how the
 // plugin's own code tells the two collections apart, so it names them in the log too.
+// The count line ends by saying how the walk ended: at the tree's end node, stopped by
+// its node bound, or stopped on a null link.
 template <class Describe>
 void dumpCollection(
     const ml::Api& api, const void* owner, uint32_t offset, const char* with, Describe describe,
@@ -137,9 +139,14 @@ void dumpCollection(
             ++written;
         }
     });
+    const char* ending = ", end node reached";
+    if (!walk.reachedEnd) {
+        ending = walk.hitNodeBound ? ", stopped at node bound, end node not reached"
+                                   : ", stopped at null link, end node not reached";
+    }
     log(std::string(kLogPrefix) + " collection " + name + ": " + std::to_string(written) +
         " widgets with " + with + "; nodes walked " + std::to_string(walk.nodes) + ", tree size " +
-        std::to_string(walk.treeSize));
+        std::to_string(walk.treeSize) + ending);
 }
 
 } // namespace
@@ -160,7 +167,6 @@ const OscToggleLayout kOscToggleLayout{
                      // capitals, 0.0815. A stock square of 0.125 would leave 0.046
                      // between itself and the caption's body and 0.077 to the title's
                      // text; this one leaves 0.059 and 0.089
-    0.125,           // labelTextSize: the text size of MODULATOR and CARRIER
     0.29,
     0.28, // clickW, clickH: the rectangle spans y 1.965 to 2.245, below
           // the bracket line and below the bounds of the flanking dials,
@@ -205,8 +211,9 @@ bool widgetText(const ml::Api& api, const void* widget, const char* name, std::s
         value->sizeInBytes == 0) {
         return false;
     }
-    // The byte count includes the terminator. The text ends at a terminator, and never
-    // past what the count names.
+    // The byte count is the text's length in bytes, without a terminator: the plugin and
+    // the fake table store strlen bytes. The copy ends at a terminator when one lies
+    // within the count, and never goes past what the count names.
     const auto* bytes = static_cast<const char*>(value->dataPtr);
     size_t length = 0;
     while (length < value->sizeInBytes && bytes[length] != '\0') {
@@ -368,16 +375,15 @@ void addOscToggles(const ml::Api& api, void* view, const void* lev, const LogSin
 
         // The centre of the caption's bounds belongs at (centerX, labelY). The point handed
         // over is 0.06 above it: that is what addControlLabel adds back before it centres
-        // a label (0x59564, 0x59578). The size goes along as the signature has it, though
-        // this build's addControlLabel never reads it: a label's text size comes from the
-        // view (0x595a0), and both stock labels measure 0.125.
+        // a label (0x59564, 0x59578). The float between the text and the point is the size
+        // the ABI still takes, though this build's addControlLabel ignores it: a label's
+        // text size comes from the view (0x595a0), and both stock labels measure 0.125.
+        // 0.125f is passed as a fixed requested value; it is no field of the layout.
         const ml::Vec2 labelPoint(
             cellValue(section.x + kOscToggleLayout.centerX[i]),
             cellValue(section.y + kOscToggleLayout.labelY - kControlLabelOffsetY)
         );
-        api.addControlLabel(
-            view, spec.labelText, cellValue(kOscToggleLayout.labelTextSize), labelPoint, nullptr
-        );
+        api.addControlLabel(view, spec.labelText, 0.125f, labelPoint, nullptr);
 
         log(std::string("toggle ") + spec.widgetName + " bounds=" + rectText(bounds) +
             " param=" + spec.paramName);

@@ -26,14 +26,19 @@ osc-ui section: x=0 y=4.5 w=3 h=2.5 cells
 osc-ui view: toggleBoundsW=0.46 toggleBoundsH=0.424 toggleSize=0.125 labelW=0.5 labelH=0.125 labelOffsetX=0 labelOffsetY=0.06
 osc-ui collection 0x218 widget 8: text="CARRIER" bounds=[2.0625 6.4975 0.5 0.125] text_size=0.125
 osc-ui collection 0x218 widget 9: text="MODULATOR" bounds=[0.4375 6.4975 0.5 0.125] text_size=0.125
-osc-ui collection 0x218: 71 widgets with a text; nodes walked 111, tree size 111
-osc-ui collection 0x210: 86 widgets with a param; nodes walked 112, tree size 112
+osc-ui collection 0x218: 71 widgets with a text; nodes walked 111, tree size 111, end node reached
+osc-ui collection 0x210: 86 widgets with a param; nodes walked 112, tree size 112, end node reached
 ```
 
 The whole dump is 162 `osc-ui` lines: 71 widgets with a text in the collection at
 `*(view + 8) + 0x218` and 86 with a param in the one at `+ 0x210`. Both walks reached the
-end node after exactly as many nodes as the tree claims. The walk covers the top level of
-each tree only: a node whose name has more than one segment holds no widget of its own
+end node after exactly as many nodes as the tree claims, which the last words of each
+count line say: `, end node reached`. A walk stopped before the end node says which stop
+it was: `, stopped at node bound, end node not reached` when the tree's node count is the
+bound, or `, stopped at null link, end node not reached` when a null link ends it in a
+malformed tree. Either can walk as many nodes as the tree claims and still not have
+reached the end node when the claimed count is too small. The walk covers the top level
+of each tree only: a node whose name has more than one segment holds no widget of its own
 and is stepped over. All seven stock toggles are on that top level, one for each of the
 seven `add_unique<ToggleButton, …>` call sites in the binary. Without the variable the
 hook writes the `section` and `view` lines only.
@@ -156,9 +161,11 @@ the side (0xf1c50–0xf1c68). Where an offset could come from in the plugin was 
 `addOscToggles` adds the three toggles after the probe has run, as additions only: no
 stock widget is moved or changed. Each toggle is a `ToggleButton` with the five
 properties of the stock ones, and its caption a `TextLabel` from the plugin's own
-`addControlLabel`. `kOscToggleLayout` in `mod/src/ui_layout.hpp` holds every number, in
-cells counted from the top-left corner of the oscillator section; the table is in
-double and each edge is rounded to the plugin's float once.
+`addControlLabel`. `kOscToggleLayout` in `mod/src/ui_layout.hpp` holds every layout
+number, in cells counted from the top-left corner of the oscillator section; the table is
+in double and each edge is rounded to the plugin's float once. The caption's requested
+text size is not in it: `addOscToggles` passes 0.125f, the stock labels' size, for the
+float argument of `addControlLabel`, which this build ignores.
 
 **The caption is above the square, the stock order, because the room says so.** Below
 the bracket line at y 1.931 the panel is empty only down to the text of the title at
@@ -179,7 +186,7 @@ and 0.089 to spare.
 | `labelY` | 1.97 | 157.6 | The centre of the caption's bounds. As drawn, the caption's ascenders start at 1.96375, 2.6 px under the bracket line, and its body runs from y 1.98375 to 2.04625 |
 | `toggleY` | 2.105 | 168.4 | The centre of the click rectangle. The square is drawn from y 2.105 to 2.205: 4.7 px under the caption's body and 7.1 px above the text of the title |
 | `toggleSize` | 0.10 | 8 | The side of the square: about the height of the capitals, where the stock squares are 0.125 |
-| `labelTextSize` | 0.125 | 10 | The text size of `MODULATOR` and `CARRIER`. It has no effect in this build: `addControlLabel` takes a label's text size from the view, and the stock labels measure 0.125 |
+| caption text size argument | 0.125, fixed in `addOscToggles` | 10 | No field of `kOscToggleLayout`. `addControlLabel` takes a float in its ABI but never reads it in this build; a label's text size comes from `view + 0xea0` (0x595a0), where `MODULATOR` and `CARRIER` measure 0.125. `addOscToggles` passes that stock 0.125f as a fixed requested value |
 | `clickW`, `clickH` | 0.29, 0.28 | 23.2, 22.4 | The click rectangle, y 1.965 to 2.245: below the bracket line and below the bounds of the flanking dials, which end at 1.962; it covers the caption's body and the square, and leaves 0.01 between neighbours |
 
 The positions in the table are with the two offsets taken. Over the whole measured
@@ -210,7 +217,7 @@ than the 0.363 cells between the line and the title's text.
 - The caption is asked for at y 1.91: `addControlLabel` adds 0.06 to the point it is
   given (the float at `view + 0xeb4`) before it centres a label's bounds there, so the
   centre of the bounds lands at 1.97. A label's bounds are 0.5 by 0.125 whatever its
-  text.
+  text, and its text size comes from the view, 0.125, not from the float the call passes.
 - The toggle's `color` and `indicator` are the two colours of the carrier's dials,
   `osc_carrier_color` and `osc_carrier_indicator_color`.
 - Everything is moved by the section's origin before it is handed to the plugin; the

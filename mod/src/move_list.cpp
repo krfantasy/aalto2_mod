@@ -4,6 +4,7 @@
 #include "log.hpp"
 
 #include <array>
+#include <cstdint>
 #include <cstring>
 #include <new>
 #include <string>
@@ -63,13 +64,23 @@ void addModParamsToMoveList(const ml::Api& api, MoveList* list, const LogSink& l
     }
 
     ml::Path* const begin = list->begin;
-    ml::Path* const end = list->end;
-    ml::Path* const cap = list->cap;
-    if (begin == nullptr || end == nullptr || cap == nullptr || end < begin || cap < end) {
+    // A list is read only when its three pointers are non-null, in address order, begin
+    // aligned for a Path, and the spans from begin to end and to cap whole numbers of
+    // paths. Relational comparison and subtraction of pointers that do not point into
+    // one array are undefined, so the pointers are checked and measured as integer
+    // addresses. The vector the plugin made always holds aligned, whole paths; anything
+    // else is not a list to read through.
+    const uintptr_t beginAt = reinterpret_cast<uintptr_t>(begin);
+    const uintptr_t endAt = reinterpret_cast<uintptr_t>(list->end);
+    const uintptr_t capAt = reinterpret_cast<uintptr_t>(list->cap);
+    constexpr size_t kPathBytes = sizeof(ml::Path);
+    if (begin == nullptr || list->end == nullptr || list->cap == nullptr ||
+        beginAt % alignof(ml::Path) != 0 || endAt < beginAt || capAt < endAt ||
+        (endAt - beginAt) % kPathBytes != 0 || (capAt - beginAt) % kPathBytes != 0) {
         log(std::string(kLogPrefix) + ": no list of parameters to add to; nothing added");
         return;
     }
-    const size_t size = static_cast<size_t>(end - begin);
+    const size_t size = (endAt - beginAt) / kPathBytes;
 
     // One walk through the list: where osc/mod_out stands — `size` when it does not —
     // and which of the three the list holds already, wherever that is.
@@ -109,10 +120,24 @@ void addModParamsToMoveList(const ml::Api& api, MoveList* list, const LogSink& l
     // do: makeWidgets allocates with operator new (0x78694) and PopupsLayer's destructor
     // frees what it finds with operator delete (0x83220–0x8322c), with no element
     // destructor to run for a path.
-    const size_t capacity = static_cast<size_t>(cap - begin);
+    //
+    // The three addresses come from the plugin's vector, but a corrupt list can name
+    // spans too large to grow: doubling the capacity, the added elements, or the byte
+    // count of the new buffer could wrap size_t and allocate a tiny block to copy into.
+    // Each of those is bounded before anything is allocated or freed; a list that would
+    // overflow is rejected with the line an impossible list gets, untouched.
+    const size_t capacity = (capAt - beginAt) / kPathBytes;
+    if (size > SIZE_MAX - missingCount || capacity > SIZE_MAX / (2 * sizeof(ml::Path))) {
+        log(std::string(kLogPrefix) + ": no list of parameters to add to; nothing added");
+        return;
+    }
     size_t newCapacity = 2 * capacity;
     if (newCapacity < size + missingCount) {
         newCapacity = size + missingCount;
+    }
+    if (newCapacity > SIZE_MAX / sizeof(ml::Path)) {
+        log(std::string(kLogPrefix) + ": no list of parameters to add to; nothing added");
+        return;
     }
     auto* const fresh = static_cast<ml::Path*>(::operator new(newCapacity * sizeof(ml::Path)));
 

@@ -17,7 +17,10 @@
 
 // The plugin's memory is faked below in byte buffers, and their offsets are written
 // out here on purpose instead of being taken from aalto_build.hpp: these tests are only
-// worth something if they can disagree with the address table.
+// worth something if they can disagree with the address table. Every buffer that the
+// code under test reads as a plugin struct is alignas(8): those structs hold pointers
+// and uint64_t counts, so the plugin aligns them to 8, and a buffer of natural
+// alignment would hand out misaligned structs.
 namespace {
 
 using aalto2mod::ml::fakeProperty;
@@ -47,7 +50,7 @@ public:
     }
 
 private:
-    unsigned char bytes_[24] = {};
+    alignas(8) unsigned char bytes_[24] = {};
 };
 
 // A Collection<ml::Widget> with its tree, in one byte buffer at the plugin's offsets.
@@ -112,6 +115,13 @@ public:
         put(node(key), 0x40, widget);
     }
 
+    // Points the parent of the node with key `key` elsewhere than its stock link, to
+    // model a tree whose links stop short of the end node.
+    void setParent(size_t key, const void* parent)
+    {
+        put(node(key), 0x10, parent);
+    }
+
     // Claims `size` nodes, whatever the tree really holds.
     void claimSize(uint64_t size)
     {
@@ -136,9 +146,9 @@ private:
         }
     }
 
-    unsigned char collection_[8] = {};
-    unsigned char tree_[8 + 0x48] = {}; // the first node, then the end node's room
-    unsigned char nodes_[kMaxNodes][0x48] = {};
+    alignas(8) unsigned char collection_[8] = {};
+    alignas(8) unsigned char tree_[8 + 0x48] = {}; // the first node, then the end node's room
+    alignas(8) unsigned char nodes_[kMaxNodes][0x48] = {};
     char names_[kMaxNodes] = {};
 };
 
@@ -177,7 +187,7 @@ public:
     }
 
 private:
-    unsigned char bytes_[32] = {};
+    alignas(8) unsigned char bytes_[32] = {};
 };
 
 // Registers a label as addControlLabel makes one: a text, bounds and a text size.
@@ -253,8 +263,8 @@ public:
 private:
     static constexpr size_t kViewBytes = 0x102c; // through the stock toggle size
     static constexpr size_t kOwnerBytes = 0x220; // through the label collection
-    unsigned char view_[kViewBytes] = {};
-    unsigned char owner_[kOwnerBytes] = {};
+    alignas(8) unsigned char view_[kViewBytes] = {};
+    alignas(8) unsigned char owner_[kOwnerBytes] = {};
 };
 
 // Collects the lines a probe writes, in the order it writes them.
@@ -309,12 +319,14 @@ TEST(forEachWidget_visits_a_balanced_tree_in_key_order)
         {kBalanced[0], kBalanced[1], kBalanced[2], kBalanced[3], kBalanced[4], kBalanced[5],
          kBalanced[6]}
     );
-    aalto2mod::WidgetWalk walk{99, 99};
+    aalto2mod::WidgetWalk walk{99, 99, false, false};
 
     CHECK_EQ(walked(tree.collection(), &walk), std::string("abcdefg"));
     // Every node was stepped through, as many as the tree says it has.
     CHECK_EQ(walk.nodes, size_t{7});
     CHECK_EQ(walk.treeSize, uint64_t{7});
+    CHECK(walk.reachedEnd);
+    CHECK(!walk.hitNodeBound);
 }
 
 TEST(forEachWidget_walks_chains_and_a_single_node_up_to_the_end_node)
@@ -327,15 +339,21 @@ TEST(forEachWidget_walks_chains_and_a_single_node_up_to_the_end_node)
     const FakeCollection leftChain({{-1, -1}, {0, -1}, {1, -1}});
     // One node: the root's parent is the end node at once.
     const FakeCollection single({{-1, -1}});
-    aalto2mod::WidgetWalk walk{99, 99};
+    aalto2mod::WidgetWalk walk{99, 99, false, false};
 
     CHECK_EQ(walked(rightChain.collection(), &walk), std::string("abc"));
     CHECK_EQ(walk.nodes, size_t{3});
     CHECK_EQ(walk.treeSize, uint64_t{3});
+    CHECK(walk.reachedEnd);
+    CHECK(!walk.hitNodeBound);
     CHECK_EQ(walked(leftChain.collection(), &walk), std::string("abc"));
     CHECK_EQ(walk.nodes, size_t{3});
+    CHECK(walk.reachedEnd);
+    CHECK(!walk.hitNodeBound);
     CHECK_EQ(walked(single.collection(), &walk), std::string("a"));
     CHECK_EQ(walk.nodes, size_t{1});
+    CHECK(walk.reachedEnd);
+    CHECK(!walk.hitNodeBound);
     // None of them handed out the end node's sentinel: it is not in any of the names.
 }
 
@@ -348,33 +366,41 @@ TEST(forEachWidget_steps_over_a_node_whose_widget_pointer_is_null)
     // The root holds a name with several segments: no widget of its own, the widgets
     // are one level down.
     tree.setWidget(3, nullptr);
-    aalto2mod::WidgetWalk walk{99, 99};
+    aalto2mod::WidgetWalk walk{99, 99, false, false};
 
     CHECK_EQ(walked(tree.collection(), &walk), std::string("abcefg"));
     // The node without a widget is still stepped through: all seven are walked.
     CHECK_EQ(walk.nodes, size_t{7});
     CHECK_EQ(walk.treeSize, uint64_t{7});
+    CHECK(walk.reachedEnd);
+    CHECK(!walk.hitNodeBound);
 }
 
 TEST(forEachWidget_walks_nothing_when_nothing_was_ever_added)
 {
-    // A collection is one word, the Tree*, and it is null until add_unique first runs.
+    // A collection is one word, the Tree*, and it is null until add_unique first runs:
+    // there is nothing to walk, and the walk counts as complete.
     const void* noTree = nullptr;
-    unsigned char emptyCollection[8] = {};
+    alignas(8) unsigned char emptyCollection[8] = {};
     put(emptyCollection, 0, noTree);
     // A tree that exists but holds no node: its first node is its end node.
-    unsigned char emptyTree[0x20] = {};
+    alignas(8) unsigned char emptyTree[0x20] = {};
     put(emptyTree, 0, static_cast<const void*>(emptyTree + 8));
     put(emptyTree + 8, 0, noTree);
-    unsigned char collectionOfEmptyTree[8] = {};
+    alignas(8) unsigned char collectionOfEmptyTree[8] = {};
     put(collectionOfEmptyTree, 0, static_cast<const void*>(emptyTree));
-    aalto2mod::WidgetWalk walk{99, 99};
+    aalto2mod::WidgetWalk walk{99, 99, false, false};
 
     CHECK_EQ(walked(emptyCollection, &walk), std::string(""));
     CHECK_EQ(walk.nodes, size_t{0});
     CHECK_EQ(walk.treeSize, uint64_t{0});
+    CHECK(walk.reachedEnd);
+    CHECK(!walk.hitNodeBound);
     CHECK_EQ(walked(collectionOfEmptyTree, &walk), std::string(""));
     CHECK_EQ(walk.nodes, size_t{0});
+    CHECK_EQ(walk.treeSize, uint64_t{0});
+    CHECK(walk.reachedEnd);
+    CHECK(!walk.hitNodeBound);
 }
 
 TEST(forEachWidget_steps_no_further_than_the_node_count_the_tree_claims)
@@ -383,11 +409,33 @@ TEST(forEachWidget_steps_no_further_than_the_node_count_the_tree_claims)
     // the walk: here the chain has three nodes and the tree claims two.
     FakeCollection chain({{-1, 1}, {-1, 2}, {-1, -1}});
     chain.claimSize(2);
-    aalto2mod::WidgetWalk walk{99, 99};
+    aalto2mod::WidgetWalk walk{99, 99, false, false};
 
     CHECK_EQ(walked(chain.collection(), &walk), std::string("ab"));
     CHECK_EQ(walk.nodes, size_t{2});
     CHECK_EQ(walk.treeSize, uint64_t{2});
+    // The two counts agree and the walk still did not reach the end node: the third node
+    // stands between it and the end. Only reachedEnd tells that apart from a full walk,
+    // and hitNodeBound says the claimed count is what stopped it.
+    CHECK(!walk.reachedEnd);
+    CHECK(walk.hitNodeBound);
+}
+
+TEST(forEachWidget_reports_a_null_link_stop_as_not_the_node_bound)
+{
+    // A malformed tree: a right chain of two nodes whose root hangs under nobody, so the
+    // walk climbs from the second node to a null parent instead of the end node. It walks
+    // both nodes the tree claims and still stops short of the end, on that null link and
+    // not on the node bound.
+    FakeCollection chain({{-1, 1}, {-1, -1}});
+    chain.setParent(0, nullptr);
+    aalto2mod::WidgetWalk walk{99, 99, false, false};
+
+    CHECK_EQ(walked(chain.collection(), &walk), std::string("ab"));
+    CHECK_EQ(walk.nodes, size_t{2});
+    CHECK_EQ(walk.treeSize, uint64_t{2});
+    CHECK(!walk.reachedEnd);
+    CHECK(!walk.hitNodeBound);
 }
 
 // ---- the properties of a widget --------------------------------------------------------------
@@ -616,11 +664,106 @@ TEST(logOscPanelGeometry_dumps_both_collections_when_the_ui_probe_is_on)
             "osc-ui collection 0x218 widget 1: text=\"CARRIER\" "
             "bounds=[2.0625 6.4975 0.5 0.125] text_size=0.125\n"
             "osc-ui collection 0x218: 2 widgets with a text; nodes walked 3, "
-            "tree size 3\n"
+            "tree size 3, end node reached\n"
             "osc-ui collection 0x210 widget 0: param=\"input-unison\" "
             "bounds=[0.5 0.5 1 1] size=0.1\n"
             "osc-ui collection 0x210: 1 widgets with a param; nodes walked 1, "
-            "tree size 1\n"
+            "tree size 1, end node reached\n"
+        )
+    );
+
+    // The tests that follow expect the dump to be off.
+    unsetenv("AALTO2MOD_UI_PROBE");
+    aalto2mod::readUiProbeFlag();
+}
+
+TEST(logOscPanelGeometry_says_when_a_walk_stopped_at_the_node_bound_before_the_end_node)
+{
+    const aalto2mod::ml::Api api = aalto2mod::ml::fakeApi();
+    aalto2mod::ml::clearFakeProperties();
+    setenv("AALTO2MOD_UI_PROBE", "1", 1);
+    aalto2mod::readUiProbeFlag();
+
+    // A label chain of three nodes, a, b and c, that claims only two. The walk visits a,
+    // which has no text and is stepped over, and b, whose widget is written; the bound
+    // stops it before c, so CARRIER is never written, and before the end node. The
+    // toggle collection is a single complete node with nothing to report.
+    FakeWidget modulator, carrier;
+    makeLabel(api, modulator, "MODULATOR", {0.4375f, 6.4975f, 0.5f, 0.125f});
+    makeLabel(api, carrier, "CARRIER", {2.0625f, 6.4975f, 0.5f, 0.125f});
+    FakeCollection labels({{-1, 1}, {-1, 2}, {-1, -1}});
+    labels.setWidget(0, nullptr);
+    labels.setWidget(1, modulator.self());
+    labels.setWidget(2, carrier.self());
+    labels.claimSize(2);
+    FakeCollection toggles({{-1, -1}});
+    FakeView view(toggles.collection(), labels.collection());
+    view.setGeometry(0.46f, 0.424f, 0.125f, 0.5f, 0.125f, 0.f, 0.06f);
+    const FakeRect rect(0.f, 4.5f, 3.f, 2.5f);
+
+    Lines lines;
+    aalto2mod::logOscPanelGeometry(api, view.self(), rect.self(), lines.sink());
+
+    CHECK_EQ(
+        joined(lines.lines()),
+        std::string(
+            "osc-ui section: x=0 y=4.5 w=3 h=2.5 cells\n"
+            "osc-ui view: toggleBoundsW=0.46 toggleBoundsH=0.424 toggleSize=0.125 "
+            "labelW=0.5 "
+            "labelH=0.125 labelOffsetX=0 labelOffsetY=0.06\n"
+            "osc-ui collection 0x218 widget 0: text=\"MODULATOR\" "
+            "bounds=[0.4375 6.4975 0.5 0.125] text_size=0.125\n"
+            "osc-ui collection 0x218: 1 widgets with a text; nodes walked 2, "
+            "tree size 2, stopped at node bound, end node not reached\n"
+            "osc-ui collection 0x210: 0 widgets with a param; nodes walked 1, "
+            "tree size 1, end node reached\n"
+        )
+    );
+
+    // The tests that follow expect the dump to be off.
+    unsetenv("AALTO2MOD_UI_PROBE");
+    aalto2mod::readUiProbeFlag();
+}
+
+TEST(logOscPanelGeometry_says_when_a_walk_stopped_on_a_null_link)
+{
+    const aalto2mod::ml::Api api = aalto2mod::ml::fakeApi();
+    aalto2mod::ml::clearFakeProperties();
+    setenv("AALTO2MOD_UI_PROBE", "1", 1);
+    aalto2mod::readUiProbeFlag();
+
+    // A malformed label tree: two nodes whose root hangs under nobody, so the walk climbs
+    // from the second node to a null parent instead of the end node. Both nodes are
+    // walked and the tree claims two nodes; node a has no text and is stepped over, node
+    // b's widget is written, and the count line names the null link, not the node bound.
+    // The toggle collection is a single complete node with nothing to report.
+    FakeWidget modulator;
+    makeLabel(api, modulator, "MODULATOR", {0.4375f, 6.4975f, 0.5f, 0.125f});
+    FakeCollection labels({{-1, 1}, {-1, -1}});
+    labels.setParent(0, nullptr);
+    labels.setWidget(0, nullptr);
+    labels.setWidget(1, modulator.self());
+    FakeCollection toggles({{-1, -1}});
+    FakeView view(toggles.collection(), labels.collection());
+    view.setGeometry(0.46f, 0.424f, 0.125f, 0.5f, 0.125f, 0.f, 0.06f);
+    const FakeRect rect(0.f, 4.5f, 3.f, 2.5f);
+
+    Lines lines;
+    aalto2mod::logOscPanelGeometry(api, view.self(), rect.self(), lines.sink());
+
+    CHECK_EQ(
+        joined(lines.lines()),
+        std::string(
+            "osc-ui section: x=0 y=4.5 w=3 h=2.5 cells\n"
+            "osc-ui view: toggleBoundsW=0.46 toggleBoundsH=0.424 toggleSize=0.125 "
+            "labelW=0.5 "
+            "labelH=0.125 labelOffsetX=0 labelOffsetY=0.06\n"
+            "osc-ui collection 0x218 widget 0: text=\"MODULATOR\" "
+            "bounds=[0.4375 6.4975 0.5 0.125] text_size=0.125\n"
+            "osc-ui collection 0x218: 1 widgets with a text; nodes walked 2, "
+            "tree size 2, stopped at null link, end node not reached\n"
+            "osc-ui collection 0x210: 0 widgets with a param; nodes walked 1, "
+            "tree size 1, end node reached\n"
         )
     );
 
@@ -765,6 +908,9 @@ TEST(addOscToggles_adds_three_toggles_and_their_labels_to_the_panel)
         const LabelCall& call = fakeLabelCalls()[i];
         CHECK(call.view == view.view());
         CHECK_EQ(call.text, std::string(kLabelTexts[i]));
+        // The float argument is the size the ABI takes, though this build's
+        // addControlLabel ignores it and loads a label's text size from the view. It is
+        // the fixed requested 0.125, the text size of MODULATOR and CARRIER.
         CHECK_NEAR(call.size, 0.125f, 1e-6f);
         CHECK_NEAR(call.x, 1.2f + 0.3f * float(i), 1e-6f);
         CHECK_NEAR(call.y, 4.5f + 1.97f - 0.06f, 1e-6f);
@@ -825,7 +971,7 @@ TEST(addOscToggles_adds_nothing_to_a_view_without_widget_collections)
     const Api api = fakeApi();
     clearFakeCalls();
     // The word at view + 8, the object that owns the collections, is null.
-    unsigned char bareView[16] = {};
+    alignas(8) unsigned char bareView[16] = {};
     const FakeRect rect(0.f, 4.5f, 3.f, 2.5f);
     Lines lines;
 
@@ -853,7 +999,7 @@ TEST(toggleRect_is_centred_on_the_toggle_and_holds_its_square)
     using aalto2mod::OscToggleLayout;
     // Round numbers: squares of 0.125 with their centre on y 2.1, click rectangles 0.3 by
     // 0.24 around them, captions above.
-    const OscToggleLayout even{{1., 2., 3.}, 1.9, 2.1, 0.125, 0.125, 0.3, 0.24};
+    const OscToggleLayout even{{1., 2., 3.}, 1.9, 2.1, 0.125, 0.3, 0.24};
 
     // Each rectangle is centred on its square's centre, y 1.98 to 2.22, and on the
     // toggle's x.
@@ -862,16 +1008,16 @@ TEST(toggleRect_is_centred_on_the_toggle_and_holds_its_square)
     checkRect(aalto2mod::toggleRect(even, 2), 2.85f, 1.98f, 0.3f, 0.24f);
 
     // The caption does not determine the rectangle's geometry: moving it to the other
-    // side of the square, or changing its size, moves nothing. (The rectangle's hit
-    // area still covers the caption as that is laid out; see the layout test below.)
+    // side of the square moves nothing. (The rectangle's hit area still covers the
+    // caption as that is laid out; see the layout test below.) The caption's requested
+    // text size is fixed in addOscToggles, not a field of the layout.
     OscToggleLayout captionMoved = even;
     captionMoved.labelY = 2.7;
-    captionMoved.labelTextSize = 0.1;
     checkRect(aalto2mod::toggleRect(captionMoved, 1), 1.85f, 1.98f, 0.3f, 0.24f);
 
     // An edge comes out as the decimal it is computed from, rounded once — the section's
     // origin included, where one is given.
-    const OscToggleLayout placed{{1.2, 1.5, 1.8}, 1.97, 2.105, 0.1, 0.125, 0.29, 0.28};
+    const OscToggleLayout placed{{1.2, 1.5, 1.8}, 1.97, 2.105, 0.1, 0.29, 0.28};
     checkRect(aalto2mod::toggleRect(placed, 0), 1.055f, 1.965f, 0.29f, 0.28f);
     checkRect(aalto2mod::toggleRect(placed, 0, 2., 1.), 3.055f, 2.965f, 0.29f, 0.28f);
 }
@@ -906,7 +1052,6 @@ TEST(kOscToggleLayout_fits_caption_and_square_between_the_bracket_line_and_the_t
     CHECK_NEAR(kOscToggleLayout.centerX[2], 1.8, 1e-9);
     CHECK_NEAR(kOscToggleLayout.labelY, 1.97, 1e-9);
     CHECK_NEAR(kOscToggleLayout.toggleY, 2.105, 1e-9);
-    CHECK_NEAR(kOscToggleLayout.labelTextSize, 0.125, 1e-9);
     CHECK_NEAR(kOscToggleLayout.toggleSize, 0.1, 1e-9);
     CHECK_NEAR(kOscToggleLayout.clickW, 0.29, 1e-9);
     CHECK_NEAR(kOscToggleLayout.clickH, 0.28, 1e-9);

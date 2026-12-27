@@ -51,13 +51,13 @@ constexpr double kControlLabelOffsetY = 0.06;
 //   height of the capitals, where the stock squares are 0.125: between the caption's
 //   body and the text of the title a stock square would leave 0.046 above it and 0.077
 //   below, this one 0.059 and 0.089.
-// - labelTextSize: the text size the caption is asked for, 0.125, the text size of
-//   `MODULATOR` and `CARRIER`. It has no effect in this build: addControlLabel never
-//   reads the `size` it is handed and takes a label's text size from the view instead
-//   (0x595bc). The field stays because the layout was accepted with it, and its value
-//   is passed on.
 // - clickW, clickH: the size of the click rectangle, the toggle's `bounds`, centred on
 //   (centerX, toggleY). It covers the caption and the square.
+//
+// The captions' text size is no field of the layout. The ABI of
+// AaltoSynthView::addControlLabel still takes a float, but this build never reads it: a
+// label's text size comes from the view (view + 0xea0, 0x595a0), where the stock labels
+// measure 0.125. addOscToggles passes that stock 0.125 as a fixed requested value.
 //
 // The table is chosen for what the capture of the editor showed: a square about 0.05
 // cells below the centre of its click rectangle, and the body of a caption about 0.045
@@ -71,7 +71,6 @@ struct OscToggleLayout {
     double labelY;
     double toggleY;
     double toggleSize;
-    double labelTextSize;
     double clickW;
     double clickH;
 };
