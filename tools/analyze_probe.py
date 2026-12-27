@@ -10,15 +10,20 @@ built on:
    timbre and between base and timbre_half, and it is identical (within
    tolerance) between base and each of shape, noise and offset. The script
    records which buffer it is (measured: in2).
-2. That buffer's values at knob 0, 0.5 and 1.0 are 0, 0.5 and 1.0 within 1e-3.
+2. Every sample of that buffer at knob 0, 0.5 and 1.0 is within 1e-3 of the knob
+   position itself (0, 0.5 and 1.0), and every sample is finite; a matching mean
+   alone is not enough.
 3. In timbre_step, from the first call whose timbre buffer moves away from 0,
    every following dumped call's buffer differs from the previous call's in both
    halves [0:32] and [32:64], and the rise continues across each oscillator
-   invocation's internal call boundary (the first sample of call n+1 is >= the
-   last sample of call n). Both half-block buffers are redrawn on every call, so
-   the buffer may be edited in place.
+   invocation's internal call boundary: for every odd call n, the first sample
+   of call n+1 is >= the last sample of call n. Every checked dump must be a
+   full 64-sample frame of finite values and the dumped call numbers must be
+   consecutive. Both half-block buffers are redrawn on every call, so the buffer
+   may be edited in place.
 4. The index readings are 11.0 for index and 5.5 for index_half (within 1e-6),
-   with the voice and the core helper in agreement.
+   with the voice and the core helper in agreement. Malformed index_param.txt
+   lines are recorded and reported (assertion 4 fails) instead of crashing.
 5. Geometry, derived — never hard-coded — from every scenario's index_param.txt:
    8 processCore calls and 4 oscillator invocations per 64-frame host block, 2
    core calls per voice block, over a render of 151 host blocks. The pitch
@@ -28,18 +33,28 @@ built on:
 6. The input rows are in real knob units: row3 follows the index knob and row4
    the timbre knob.
 
+A missing or short (fewer than 64 floats) dump is never treated as identical to
+another buffer, and assertions 1..3 fail clearly when a buffer they need is
+absent or not one full 64-sample frame; dumps for buffers a scenario does not
+write still show as "-" in the table. Non-finite samples (NaN, +Inf, -Inf) make a
+dump invalid in the same way: f32 and complete reject them, differs never calls
+them identical, they never appear in a PASS line or table cell, and a required
+buffer holding one makes the relevant assertion fail clearly.
+
 The table reads the sounding voice. It is identified in a block as the voice dump
 whose row5 mean is not the most common one in that block; the script prints which
 voice it is. Where no voice is distinguishable, the script says so, and a cell is
 shown only where every voice of the block dumps the same values — which are then
 the sounding voice's as well, whichever it is.
 
-Any failed assertion makes the script exit 3 after the results file is written.
+Any failed assertion — including malformed index_param.txt lines or missing/short
+required buffers — makes the script exit 3 after the results file is written.
 
 Standard library only.
 """
 
 import argparse
+import math
 import struct
 import sys
 from dataclasses import dataclass, field
@@ -64,7 +79,9 @@ KNOB_SCENARIOS = ["pitch", "ratio", "index", "index_half", "timbre", "timbre_hal
 KNOB_TOLERANCE = 1e-3
 INDEX_TOLERANCE = 1e-6
 IDENTITY_TOLERANCE = 1e-6  # relative: when two buffers "differ"
+REDRAW_TOLERANCE = 1e-9    # absolute: when a half-block of two calls is unchanged
 RATE_TOLERANCE = 1e-5
+FRAME_SAMPLES = 64         # floats per dumped buffer (probe.hpp kFrameSize)
 
 # The render probe_oscillator.py makes: RENDER_SECONDS of note at the harness's
 # HOST_RATE, HOST_BLOCK frames per process() call, after one silent warm-up block
@@ -80,13 +97,31 @@ HOST_BLOCKS = WARM_UP_BLOCKS + round(RENDER_SECONDS * HOST_RATE / HOST_BLOCK)  #
 NOTE_HZ = {"base": 220.0, "pitch": 440.0}  # notes 69 and 81
 
 
+def finite(values: list[float]) -> bool:
+    """True when every sample is finite (no NaN, +Inf or -Inf)."""
+    return all(math.isfinite(x) for x in values)
+
+
 def f32(path: Path) -> list[float]:
-    """The little-endian float32 values of a dump, or [] when the file is missing."""
+    """The little-endian float32 values of one dump, or [] when the file is missing,
+    unreadable, not exactly one full 64-sample frame, or holds a non-finite sample
+    (NaN, +Inf or -Inf)."""
     try:
         data = path.read_bytes()
-    except FileNotFoundError:
+    except OSError:
         return []
-    return list(struct.unpack(f"<{len(data) // 4}f", data))
+    if len(data) != FRAME_SAMPLES * 4:
+        return []
+    values = list(struct.unpack(f"<{FRAME_SAMPLES}f", data))
+    if not finite(values):
+        return []
+    return values
+
+
+def complete(values: list[float]) -> bool:
+    """True when `values` is one full 64-sample frame of finite values, not missing,
+    short or non-finite."""
+    return len(values) == FRAME_SAMPLES and finite(values)
 
 
 def mean(values: list[float]) -> float | None:
@@ -94,9 +129,13 @@ def mean(values: list[float]) -> float | None:
 
 
 def differs(a: list[float], b: list[float]) -> bool:
-    """True when two buffers hold different values, at a relative tolerance."""
-    if len(a) != len(b) or not a:
-        return False
+    """True when two buffers hold different values, at a relative tolerance.
+
+    A missing, short, non-finite or otherwise invalid buffer is never identical
+    to anything, including another invalid one, so this returns True unless both
+    sides are full 64-sample frames of finite values within tolerance."""
+    if not complete(a) or not complete(b):
+        return True
     scale = max([1.0] + [abs(x) for x in a] + [abs(x) for x in b])
     return max(abs(x - y) for x, y in zip(a, b)) > IDENTITY_TOLERANCE * scale
 
@@ -112,13 +151,20 @@ class Probe:
     dir: Path
     core_calls: set[int] = field(default_factory=set)
     voice_calls: set[int] = field(default_factory=set)
+    index_errors: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        if self.dir.is_dir():
-            for path in self.dir.glob("core_*_*.f32"):
-                self.core_calls.add(int(path.name.split("_")[1]))
-            for path in self.dir.glob("voice_*_*.f32"):
-                self.voice_calls.add(int(path.name.split("_")[1]))
+        if not self.dir.is_dir():
+            return
+        for prefix, calls in (("core", self.core_calls), ("voice", self.voice_calls)):
+            for path in self.dir.glob(f"{prefix}_*_*.f32"):
+                parts = path.name.split("_")
+                if len(parts) < 3:
+                    continue
+                try:
+                    calls.add(int(parts[1]))
+                except ValueError:
+                    continue  # a stray file that is not a probe dump
 
     def core(self, call: int, name: str) -> list[float]:
         return f32(self.dir / f"core_{call}_{name}.f32")
@@ -133,16 +179,52 @@ class Probe:
         return {name: self.core(call, name) for name in CORE_NAMES} if call else {}
 
     def index(self) -> dict[str, dict[int, float]]:
-        """The index_param.txt lines, {tag: {call number: value}}."""
+        """The index_param.txt lines, {tag: {call number: value}}.
+
+        Malformed lines are skipped and recorded in self.index_errors so the
+        analysis fails assertion 4 with an explanation rather than a traceback."""
         out: dict[str, dict[int, float]] = {}
+        self.index_errors = []
         path = self.dir / "index_param.txt"
         if not path.exists():
             return out
-        for line in path.read_text().splitlines():
+        try:
+            text = path.read_text()
+        except (OSError, UnicodeError) as exc:
+            self.index_errors.append(f"cannot read index_param.txt: {exc}")
+            return out
+        for number, line in enumerate(text.splitlines(), start=1):
             fields = line.split()
-            if len(fields) != 3:
+            if not fields:
                 continue
-            tag, call, value = fields[0], int(fields[1]), float(fields[2])
+            if len(fields) != 3:
+                self.index_errors.append(
+                    f"line {number}: expected '<tag> <call> <value>', got {line!r}")
+                continue
+            tag, call_text, value_text = fields
+            if tag not in ("core", "voice"):
+                self.index_errors.append(
+                    f"line {number}: unknown tag {tag!r} (expected 'core' or 'voice')")
+                continue
+            if not (call_text.isascii() and call_text.isdigit()):
+                self.index_errors.append(
+                    f"line {number}: call number {call_text!r} is not a positive integer")
+                continue
+            call = int(call_text)
+            if call < 1:
+                self.index_errors.append(
+                    f"line {number}: call number {call} is not positive")
+                continue
+            try:
+                value = float(value_text)
+            except ValueError:
+                self.index_errors.append(
+                    f"line {number}: index value {value_text!r} is not a number")
+                continue
+            if not math.isfinite(value):
+                self.index_errors.append(
+                    f"line {number}: index value {value_text!r} is not finite")
+                continue
             out.setdefault(tag, {})[call] = value
         return out
 
@@ -163,7 +245,7 @@ def identify(probe: Probe, voices: list[int]) -> tuple[int | None, str]:
     common one in the block. Returns (voice or None, why)."""
     means = {n: mean(probe.row(n, "row5")) for n in voices}
     if any(m is None for m in means.values()):
-        return None, "a row5 dump of the block is missing"
+        return None, "a row5 dump of the block is missing, short or non-finite"
     groups: list[list] = []  # [mean, [voices]]: means equal within tolerance are one group
     for n in sorted(means):
         for group in groups:
@@ -188,14 +270,14 @@ def choose(probe: Probe, calls_per_block: int, voices_per_block: int,
     blocks: dict[int, list[int]] = {}
     for n in sorted(probe.voice_calls):
         blocks.setdefault((n - 1) // calls_per_block, []).append(n)
-    complete = {b: v for b, v in blocks.items() if len(v) == voices_per_block}
+    complete_blocks = {b: v for b, v in blocks.items() if len(v) == voices_per_block}
     last = probe.last_core_call()
-    if not complete:
+    if not complete_blocks:
         note = (f"no complete host block of voice dumps in its range; the core cells "
                 f"are the last dumped call, {last}" if last is not None else "no dumps")
         return Choice(call=last, core=probe.core_buffers(last), note=note)
 
-    block, voices = max(complete.items())
+    block, voices = max(complete_blocks.items())
     where = f"host block {block} (counting from 0 at the discarded warm-up block)"
     last_calls = [n + calls_per_voice - 1 for n in voices]  # each voice's last core call
     voice, why = identify(probe, voices)
@@ -212,11 +294,13 @@ def choose(probe: Probe, calls_per_block: int, voices_per_block: int,
     rows: dict[str, list[float]] = {}
     for name in ROW_NAMES:
         dumps = [probe.row(n, name) for n in voices]
-        rows[name] = dumps[0] if dumps[0] and all(d == dumps[0] for d in dumps) else []
+        rows[name] = (dumps[0] if complete(dumps[0]) and all(d == dumps[0] for d in dumps)
+                      else [])
     core: dict[str, list[float]] = {}
     for name in CORE_NAMES:
         dumps = [probe.core(c, name) for c in last_calls]
-        core[name] = dumps[0] if dumps[0] and all(d == dumps[0] for d in dumps) else []
+        core[name] = (dumps[0] if complete(dumps[0]) and all(d == dumps[0] for d in dumps)
+                      else [])
     shared = all(rows.values()) and all(core.values())
     shown = ("every voice in the block dumps the same values, so the cells are the "
              "sounding voice's as well" if shared else
@@ -290,10 +374,24 @@ def main() -> int:
     # ---- Assertion 1: which in-buffer carries the timbre knob ---------------------------
 
     timbre_name = None
-    knob_values: list[tuple[str, float]] = []
+    knob_values: list[tuple[str, float, float | None]] = []
     call = choices["base"].call
+    required_scenarios = ("base", "timbre", "timbre_half", "shape", "noise", "offset")
+    unavailable: list[str] = []
+    for scenario in required_scenarios:
+        if choices[scenario].call is None:
+            unavailable.append(f"{scenario}: no core dumps")
+            continue
+        for buffer in IN_NAMES:
+            if not complete(settled(scenario, buffer)):
+                unavailable.append(f"{scenario}/{buffer}")
     if call is None:
         outcomes.append("FAIL 1: no core dumps under base; nothing to compare.")
+    elif unavailable:
+        outcomes.append(
+            "FAIL 1: cannot compare the timbre argument: required in-buffer values are "
+            "unavailable (missing, non-finite, fewer than 64 samples, or not shared by "
+            "the block's voices): " + ", ".join(unavailable) + ".")
     else:
         moving = [n for n in IN_NAMES if differs(settled("base", n), settled("timbre", n))]
         ident = [n for n in IN_NAMES if differs(settled("base", n), settled("timbre_half", n))]
@@ -324,12 +422,27 @@ def main() -> int:
                         "cannot run.")
     else:
         ok = True
+        problems: list[str] = []
         for name, knob in TIMBRE_KNOBS:
-            value = mean(settled(name, timbre_name))
-            if value is None or abs(value - knob) > KNOB_TOLERANCE:
+            values = settled(name, timbre_name)
+            if not complete(values):
                 ok = False
-            knob_values.append((name, knob, value if value is not None else float("nan")))
-        shown = ", ".join(f"knob {k} -> {v:.9g}" for _, k, v in knob_values)
+                knob_values.append((name, knob, None))
+                problems.append(
+                    f"knob {knob} in {name}: missing, non-finite or not a full "
+                    f"{FRAME_SAMPLES}-sample buffer")
+                continue
+            knob_values.append((name, knob, mean(values)))
+            worst = max(abs(x - knob) for x in values)
+            if worst > KNOB_TOLERANCE:
+                ok = False
+                low, high = min(values), max(values)
+                outside = sum(1 for x in values if abs(x - knob) > KNOB_TOLERANCE)
+                problems.append(
+                    f"knob {knob} in {name}: {outside} of {len(values)} samples outside "
+                    f"+/-{KNOB_TOLERANCE} (samples [{low:.9g}, {high:.9g}], worst "
+                    f"deviation {worst:.9g})")
+        shown = ", ".join(f"knob {k} -> {v:.9g}" for _, k, v in knob_values if v is not None)
         if ok:
             outcomes.append(
                 f"PASS 2: {timbre_name} carries the timbre knob position itself: {shown} — "
@@ -340,8 +453,9 @@ def main() -> int:
                 f"(0..1): {shown}. No reciprocal mapping before the core; the plan's "
                 "kTimbreRecipA/kTimbreRecipB are dropped.")
         else:
-            outcomes.append(f"FAIL 2: {timbre_name} reads {shown}, not within "
-                            f"{KNOB_TOLERANCE} of the knob positions 0, 0.5 and 1.0.")
+            outcomes.append(
+                f"FAIL 2: {timbre_name} does not read the knob positions 0, 0.5 and 1.0 "
+                f"on every sample within {KNOB_TOLERANCE}: " + "; ".join(problems) + ".")
 
     # ---- Assertion 3: the step redraw test ------------------------------------------------
     #
@@ -361,44 +475,63 @@ def main() -> int:
     else:
         calls = sorted(step.core_calls)
         buffers = {n: step.core(n, timbre_name) for n in calls}
-        first = next((n for n in calls if max(abs(x) for x in buffers[n]) > IDENTITY_TOLERANCE),
-                     None)
-        if first is None:
-            outcomes.append(f"FAIL 3: no call in the dumped range ({calls[0]}..{calls[-1]}) "
-                            "moves away from 0.")
+        incomplete = [n for n in calls if not complete(buffers[n])]
+        gaps = [(a, b) for a, b in zip(calls, calls[1:]) if b != a + 1]
+        if incomplete:
+            shown_calls = ", ".join(str(n) for n in incomplete[:10])
+            more = "" if len(incomplete) <= 10 else f" and {len(incomplete) - 10} more"
+            outcomes.append(
+                f"FAIL 3: cannot run the step redraw test: {timbre_name} is missing, "
+                f"non-finite or not a full {FRAME_SAMPLES}-sample buffer at call(s) "
+                f"{shown_calls}{more} in the dumped range {calls[0]}..{calls[-1]}.")
+        elif gaps:
+            outcomes.append(
+                "FAIL 3: cannot run the step redraw test: the dumped call numbers are not "
+                f"consecutive (call {gaps[0][0]} is followed by {gaps[0][1]}); the odd-call "
+                "boundary check needs every call in the range.")
         else:
-            redrawn = rising = True
-            problem = None
-            start = calls.index(first)
-            for prev, n in zip(calls[start:-1], calls[start + 1:]):
-                a, b = buffers[prev], buffers[n]
-                if (max(abs(x - y) for x, y in zip(a[:32], b[:32])) <= 1e-9
-                        or max(abs(x - y) for x, y in zip(a[32:], b[32:])) <= 1e-9):
-                    redrawn = False
-                    problem = f"call {n} does not differ from call {prev} in both halves"
-                    break
-                if prev % 2 == 1 and not b[0] >= a[63]:
-                    rising = False
-                    problem = (f"call {n} first sample {b[0]:.9g} is below call {prev} last "
-                               f"sample {a[63]:.9g}")
-                    break
-            if redrawn and rising:
-                outcomes.append(
-                    f"PASS 3: {timbre_name} first moves away from 0 at call {first}; every "
-                    f"following dumped call up to {calls[-1]} differs from its predecessor in "
-                    "both halves [0:32] and [32:64] — the buffer is redrawn in full on every "
-                    "call — and the rise continues across each invocation's internal call "
-                    "boundary (first sample of call n+1 >= last sample of call n for every "
-                    "odd n). The buffer may be edited in place.")
-                facts.append(
-                    "- The step probe shows both half-block buffers **redrawn in full on every "
-                    "call**: consecutive calls differ in both halves, and the rise continues "
-                    "across each invocation's internal call boundary (first half-block, then "
-                    "second). The even -> next odd boundary repeats the row because the next "
-                    "voice starts its first half-block on identical input rows. In-place "
-                    "editing is safe.")
+            first = next(
+                (n for n in calls if max(abs(x) for x in buffers[n]) > IDENTITY_TOLERANCE),
+                None)
+            if first is None:
+                outcomes.append(f"FAIL 3: no call in the dumped range ({calls[0]}..{calls[-1]}) "
+                                "moves away from 0.")
             else:
-                outcomes.append(f"FAIL 3: {timbre_name} first moves at call {first}, but {problem}.")
+                redrawn = rising = True
+                problem = None
+                start = calls.index(first)
+                half = FRAME_SAMPLES // 2
+                for prev, n in zip(calls[start:-1], calls[start + 1:]):
+                    a, b = buffers[prev], buffers[n]
+                    first_half = max(abs(a[i] - b[i]) for i in range(half))
+                    second_half = max(abs(a[i] - b[i]) for i in range(half, FRAME_SAMPLES))
+                    if first_half <= REDRAW_TOLERANCE or second_half <= REDRAW_TOLERANCE:
+                        redrawn = False
+                        problem = f"call {n} does not differ from call {prev} in both halves"
+                        break
+                    if prev % 2 == 1 and not b[0] >= a[FRAME_SAMPLES - 1]:
+                        rising = False
+                        problem = (f"call {n} first sample {b[0]:.9g} is below call {prev} last "
+                                   f"sample {a[FRAME_SAMPLES - 1]:.9g}")
+                        break
+                if redrawn and rising:
+                    outcomes.append(
+                        f"PASS 3: {timbre_name} first moves away from 0 at call {first}; every "
+                        f"following dumped call up to {calls[-1]} differs from its predecessor in "
+                        "both halves [0:32] and [32:64] — the buffer is redrawn in full on every "
+                        "call — and the rise continues across each invocation's internal call "
+                        "boundary (first sample of call n+1 >= last sample of call n for every "
+                        "odd n). The buffer may be edited in place.")
+                    facts.append(
+                        "- The step probe shows both half-block buffers **redrawn in full on every "
+                        "call**: consecutive calls differ in both halves, and the rise continues "
+                        "across each invocation's internal call boundary (first half-block, then "
+                        "second). The even -> next odd boundary repeats the row because the next "
+                        "voice starts its first half-block on identical input rows. In-place "
+                        "editing is safe.")
+                else:
+                    outcomes.append(
+                        f"FAIL 3: {timbre_name} first moves at call {first}, but {problem}.")
 
     # ---- Assertion 4: the index readings --------------------------------------------------
 
@@ -406,8 +539,15 @@ def main() -> int:
     a4_failures = []
     for name in SCENARIOS:
         tags = probes[name].index()
+        errors = probes[name].index_errors
+        if errors:
+            shown_errors = "; ".join(errors[:3])
+            if len(errors) > 3:
+                shown_errors += f"; ... ({len(errors) - 3} more)"
+            a4_failures.append(f"{name}: malformed index_param.txt ({shown_errors})")
         if not tags:
-            a4_failures.append(f"{name}: no index_param.txt lines")
+            if not errors:
+                a4_failures.append(f"{name}: no index_param.txt lines")
             continue
         voice, core = tags.get("voice", {}), tags.get("core", {})
         mismatched = [n for n, v in voice.items() if n in core and core[n] != v]
@@ -492,7 +632,8 @@ def main() -> int:
 
     def rows_following(name: str) -> list[str] | None:
         base_rows, rows = choices["base"].rows, choices[name].rows
-        if not all(base_rows.get(r) and rows.get(r) for r in ROW_NAMES):
+        if not all(complete(base_rows.get(r, [])) and complete(rows.get(r, []))
+                   for r in ROW_NAMES):
             return None
         return [r for r in ROW_NAMES if differs(base_rows[r], rows[r])]
 
