@@ -3,6 +3,8 @@ them, and what a bundle is. Run as a script it rebuilds the bundles and answers 
 questions the install and restore scripts ask (see `main`)."""
 
 import argparse
+import hashlib
+import json
 import os
 import shutil
 import struct
@@ -22,6 +24,15 @@ DYLIB = BUILD / DYLIB_NAME
 EXECUTABLE = Path("Contents/MacOS/Aalto 2")
 PRISTINE_COPY = BUILD / "pristine" / PRISTINE_BUNDLE.name
 MODDED_BUNDLE = BUILD / "modded" / PRISTINE_BUNDLE.name
+# What else decides what the patched bundle holds: the two modules that make it. A
+# change to either rebuilds the bundle even when no dylib or bundle timestamp moved.
+# A test can replace this tuple with temporary files to exercise that.
+PATCHER_SOURCES = (
+    Path(__file__).resolve(),
+    (ROOT / "tools" / "patch_bundle.py").resolve(),
+)
+STAMP_NAME = ".aalto2mod-patch-stamp.json"
+STAMP_FORMAT = 1
 # The vendor's bundle as tools/install_mod.sh keeps it on its first run.
 BACKUP = ROOT / "backup" / (PRISTINE_BUNDLE.name + ".orig")
 
@@ -86,16 +97,71 @@ def pristine_bundle() -> Path:
     return PRISTINE_COPY
 
 
+def _digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _modded_inputs() -> dict[str, object]:
+    """Everything that determines the bytes of a freshly patched bundle: the dylib, the
+    vendor executable copied into it, and the patcher sources. The format version is
+    part of the record, so changing the stamp or patch recipe invalidates old bundles."""
+    inputs: dict[str, object] = {
+        "format": STAMP_FORMAT,
+        "dylib_sha256": _digest(DYLIB),
+        "pristine_executable_sha256": _digest(pristine_bundle() / EXECUTABLE),
+    }
+    for index, path in enumerate(PATCHER_SOURCES):
+        inputs[f"patcher_source_{index}_sha256"] = _digest(Path(path))
+    return inputs
+
+
+def _modded_outputs(bundle: Path) -> dict[str, str] | None:
+    executable = bundle / EXECUTABLE
+    dylib = bundle / EXECUTABLE.parent / DYLIB_NAME
+    if not executable.is_file() or not dylib.is_file():
+        return None
+    return {"executable_sha256": _digest(executable), "dylib_sha256": _digest(dylib)}
+
+
+def _stamp_path(bundle: Path) -> Path:
+    return bundle.parent / STAMP_NAME
+
+
+def _write_stamp(bundle: Path) -> None:
+    outputs = _modded_outputs(bundle)
+    if outputs is None:
+        raise RuntimeError(f"{bundle}: the patched bundle is missing its executable or dylib")
+    stamp = {"format": STAMP_FORMAT, "inputs": _modded_inputs(), "outputs": outputs}
+    _stamp_path(bundle).write_text(json.dumps(stamp, indent=2, sort_keys=True) + "\n")
+
+
+def _modded_bundle_is_current(bundle: Path) -> bool:
+    """Whether `bundle` was built from the current dylib, pristine executable and
+    patcher sources, and its executable and dylib still have the bytes that build
+    wrote. Any mismatch, a missing or malformed stamp included, asks for a rebuild."""
+    try:
+        stored = json.loads(_stamp_path(bundle).read_text())
+        if not isinstance(stored, dict) or stored.get("format") != STAMP_FORMAT:
+            return False
+        return (
+            stored.get("inputs") == _modded_inputs()
+            and stored.get("outputs") == _modded_outputs(bundle)
+        )
+    except (OSError, ValueError, RecursionError):
+        # A stamp that cannot be read, is not JSON, or nests too deeply to parse is
+        # treated like one that does not match: rebuild from the known inputs.
+        return False
+
+
 def modded_bundle() -> Path:
-    """`build/modded/Aalto 2.vst3`, rebuilt when missing or older than
-    `build/libaalto2mod.dylib`."""
+    """`build/modded/Aalto 2.vst3`, rebuilt when missing, when its content stamp does
+    not match the current inputs, or when the bundle no longer holds the bytes that
+    stamp recorded. Dates are not consulted: touching a file changes nothing, and a
+    changed patcher source or a restored old timestamp rebuilds the bundle."""
     if not DYLIB.is_file():
         raise FileNotFoundError(
             f"{DYLIB} is missing: build it with cmake --build build --target aalto2mod")
-    executable = MODDED_BUNDLE / EXECUTABLE
-    # The bundle directory keeps the vendor's mtime after the copy, so age the executable,
-    # the file codesign writes last.
-    if not executable.exists() or executable.stat().st_mtime_ns < DYLIB.stat().st_mtime_ns:
+    if not _modded_bundle_is_current(MODDED_BUNDLE):
         _patch(MODDED_BUNDLE)
     return MODDED_BUNDLE
 
@@ -111,17 +177,19 @@ def modded_executable() -> Path:
 
 
 def _patch(out: Path) -> None:
-    """Build the modded bundle at `out` from the pristine bundle and the dylib."""
+    """Build the modded bundle at `out` from the pristine bundle and the dylib, then
+    record the content stamp its freshness is judged by."""
     from tools import patch_bundle  # imported here: patch_bundle imports this module
 
     patch_bundle.patch_bundle(pristine_bundle(), DYLIB, out)
+    _write_stamp(out)
 
 
 def main(argv=None) -> None:
     """What `python3 tools/bundles.py` does:
 
     - no command: rebuild both bundles and print their paths;
-    - `modded`: bring `build/modded` up to date with the dylib and print its path;
+    - `modded`: bring `build/modded` up to date with its inputs and print its path;
     - `classify BUNDLE...`: print what each bundle is, one line per bundle, as
       `patch_bundle.classify` names it: vendor, modded, unknown or missing.
 
@@ -133,7 +201,7 @@ def main(argv=None) -> None:
         description="The pristine and the modded Aalto 2 bundle under build/.")
     commands = parser.add_subparsers(dest="command")
     commands.add_parser(
-        "modded", help="bring build/modded up to date with the dylib and print its path")
+        "modded", help="bring build/modded up to date with its inputs and print its path")
     classify = commands.add_parser(
         "classify", help="print what each BUNDLE is: vendor, modded, unknown or missing")
     classify.add_argument("bundle", type=Path, nargs="+")

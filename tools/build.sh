@@ -15,7 +15,7 @@
 # it cleans the tree and builds it anew, which removes the editor host's program and
 # leaves build/modded made from the dylib that stood before. The Python tests make the
 # bundle current again on their own; build/modded must not depend on their having run,
-# and it is made again from the dylib as it stands, whatever the dates say.
+# and it is made again from the dylib and patcher sources as they stand.
 #
 # It stops at the first failure and exits with a non-zero status.
 set -e

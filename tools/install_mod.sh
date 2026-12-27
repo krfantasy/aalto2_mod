@@ -101,9 +101,9 @@ say "Making sure that build/modded is up to date with the built dylib"
 MODDED=$(python3 tools/bundles.py modded) || die "The modded bundle under build/modded could not be
 made (the line above says why). tools/build.sh builds it. Nothing was changed."
 note "$MODDED"
-# bundles.py goes by dates: it makes the bundle again when it is older than the dylib.
-# A date can be wrong, so the dylib inside the bundle is compared with the built one
-# byte for byte before anything is exchanged.
+# bundles.py checks a content stamp (dylib, pristine binary, patcher sources and the
+# bundle's own bytes) and rebuilds on any mismatch. The dylib inside the bundle is
+# compared with the built one byte for byte as well before anything is exchanged.
 BUILT=$ROOT/build/libaalto2mod.dylib
 cmp -s "$MODDED/$DYLIB" "$BUILT" ||
     die "The dylib inside

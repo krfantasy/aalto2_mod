@@ -2,6 +2,7 @@
 a bundle is (the vendor's build, a modded one), and where the pristine copy under
 build/ comes from."""
 
+import os
 import shutil
 import struct
 import subprocess
@@ -222,6 +223,81 @@ class PatchBundleTests(unittest.TestCase):
         linked = subprocess.run(["otool", "-arch", "arm64", "-L", executable],
                                 capture_output=True, text=True, check=True).stdout
         self.assertIn("@loader_path/libaalto2mod.dylib", linked)
+
+
+class ModdedBundleFreshnessTests(unittest.TestCase):
+    """`bundles.modded_bundle()`, redirected to a scratch output: it is rebuilt when a
+    patcher source changes or when its recorded bytes no longer match, not only when a
+    timestamp says so."""
+
+    def setUp(self) -> None:
+        if not bundles.DYLIB.is_file():
+            self.skipTest(f"{bundles.DYLIB} is missing")
+        self._scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self._scratch.cleanup)
+        scratch = Path(self._scratch.name)
+        self.out = scratch / "build" / "modded" / bundles.PRISTINE_BUNDLE.name
+        self.extra_source = scratch / "patcher_recipe.py"
+        self.extra_source.write_text("# patcher recipe, version one\n")
+        saved = {
+            "MODDED_BUNDLE": bundles.MODDED_BUNDLE,
+            "PATCHER_SOURCES": bundles.PATCHER_SOURCES,
+        }
+        self.addCleanup(lambda: [setattr(bundles, name, value) for name, value in saved.items()])
+        bundles.MODDED_BUNDLE = self.out
+        bundles.PATCHER_SOURCES = (*bundles.PATCHER_SOURCES, self.extra_source)
+
+    def test_a_changed_patcher_source_rebuilds_even_when_dates_would_not(self):
+        bundle = bundles.modded_bundle()
+        executable = bundle / bundles.EXECUTABLE
+        stamp = bundles._stamp_path(bundle)
+        self.assertTrue(stamp.is_file())
+        self.assertEqual(patch_bundle.classify(bundle), patch_bundle.MODDED)
+        # An old mtime-only check would skip the rebuild: the executable is newer than
+        # the dylib. Give the stamp an old date so a rewrite is observable.
+        future = time.time() + 3600
+        os.utime(executable, (future, future))
+        os.utime(stamp, (1_000_000_000, 1_000_000_000))
+        old_stamp_mtime = stamp.stat().st_mtime_ns
+
+        self.extra_source.write_text("# patcher recipe, version two\n")
+        rebuilt = bundles.modded_bundle()
+
+        self.assertEqual(rebuilt, bundle)
+        self.assertGreater(stamp.stat().st_mtime_ns, old_stamp_mtime)
+        self.assertEqual(
+            (bundle / bundles.EXECUTABLE.parent / bundles.DYLIB_NAME).read_bytes(),
+            bundles.DYLIB.read_bytes(),
+        )
+        self.assertEqual(patch_bundle.classify(bundle), patch_bundle.MODDED)
+
+    def test_recorded_output_bytes_that_change_are_rebuilt(self):
+        bundle = bundles.modded_bundle()
+        inside_dylib = bundle / bundles.EXECUTABLE.parent / bundles.DYLIB_NAME
+        original = inside_dylib.read_bytes()
+        stamp = bundles._stamp_path(bundle)
+        stamp.write_text("not a stamp\n")
+        inside_dylib.write_bytes(b"damaged dylib")
+        os.utime(bundle / bundles.EXECUTABLE, (time.time() + 3600, time.time() + 3600))
+
+        rebuilt = bundles.modded_bundle()
+
+        self.assertEqual(rebuilt, bundle)
+        self.assertEqual(inside_dylib.read_bytes(), original)
+        self.assertEqual(patch_bundle.classify(bundle), patch_bundle.MODDED)
+        self.assertTrue(bundles._modded_bundle_is_current(bundle))
+
+    def test_a_deeply_nested_stamp_is_treated_as_malformed_and_rebuilt(self):
+        bundle = bundles.modded_bundle()
+        stamp = bundles._stamp_path(bundle)
+        stamp.write_text("[" * 2000 + "]" * 2000)
+        os.utime(bundle / bundles.EXECUTABLE, (time.time() + 3600, time.time() + 3600))
+
+        rebuilt = bundles.modded_bundle()
+
+        self.assertEqual(rebuilt, bundle)
+        self.assertEqual(patch_bundle.classify(bundle), patch_bundle.MODDED)
+        self.assertTrue(bundles._modded_bundle_is_current(bundle))
 
 
 class PristineSourceTests(unittest.TestCase):

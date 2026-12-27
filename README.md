@@ -152,6 +152,10 @@ non-zero exit status.
 | `build/modded/Aalto 2.vst3` | that copy, with one load command added to its arm64 slice and the dylib inside |
 | `backup/Aalto 2.vst3.orig` | the backup of the vendor's bundle that `tools/install_mod.sh` keeps |
 
+`build/modded` carries a content stamp of the dylib, the pristine executable, the
+patcher sources and the bytes the build wrote. `tools/bundles.py` rebuilds it on any
+mismatch; merely touching a file or restoring an old timestamp does not fool it.
+
 ## Test
 
 ```sh
