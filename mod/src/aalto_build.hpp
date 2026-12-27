@@ -113,6 +113,10 @@ inline constexpr uint32_t kFnValueDtor = 0x288658;
 inline constexpr uint32_t kFnValueEq = 0x288bf4;
 // ml::PropertyTree::PropertyTree(const std::initializer_list<ml::NamedValue>&)
 inline constexpr uint32_t kFnPropertyTreeCtor = 0x1f365c;
+// ml::PropertyTree::~PropertyTree(), complete object destructor (same address as
+// Tree<Value>::~Tree): destroys the root Value and every child map node, but not the
+// 88-byte object's storage. Only valid on a tree whose constructor succeeded.
+inline constexpr uint32_t kFnPropertyTreeDtor = 0x1add4c;
 // const ml::Value& ml::Tree<ml::Value>::operator[](ml::Path) const
 inline constexpr uint32_t kFnTreeValueAt = 0x1b4220;
 // float ml::ParameterStore::getRealFloatValueAtPath(ml::Path) const

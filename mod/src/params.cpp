@@ -7,6 +7,7 @@
 #include <cstring>
 #include <new>
 #include <string>
+#include <utility>
 
 namespace aalto2mod {
 
@@ -82,33 +83,90 @@ void appendDescription(RawVector& vector, void* tree)
     vector.cap = fresh + capacity;
 }
 
+namespace {
+
+// Builds one description's PropertyTree and appends it to `list`, rolling the step back
+// if any of its allocation or construction steps throws:
+//   - if api.operatorNew throws, no tree exists and the description Values are destroyed;
+//   - if api.propertyTreeCtor throws, the constructor has unwound itself and no tree was
+//     completed: only its raw storage is released through api.operatorDelete (never its
+//     destructor), and the description Values are destroyed;
+//   - if appendDescription throws while growing the vector, the description Values have
+//     already been destroyed and the fully constructed tree is destroyed through
+//     api.propertyTreeDtor (its root Value and child map nodes) and only then is its
+//     storage released through api.operatorDelete, as the list does not own it yet.
+// The exception then propagates to the caller. The trees appended by earlier calls stay
+// in `list`: appendDescription allocates its fresh buffer before changing the vector.
+template <size_t N, size_t... I>
+void appendOneDescription(
+    const ml::Api& api, RawVector& list, std::array<ml::NamedValue, N>& description,
+    std::index_sequence<I...>
+)
+{
+    // The initializer_list copies the entries bitwise into its backing array, and those
+    // copies are raw bytes as far as this code is concerned: the compiler never destroys
+    // them (ml::Value is a plain struct here), and the constructor only reads them. The
+    // originals in `description` are destroyed through the object that holds them, whose
+    // inline dataPtrs point at themselves — exactly what the stock code does with its
+    // six temporaries after the tree is built.
+    const std::initializer_list<ml::NamedValue> items{description[I]...};
+
+    void* tree = nullptr;
+    try {
+        tree = api.operatorNew(b203::kPropertyTreeSize);
+        api.propertyTreeCtor(tree, items);
+    }
+    catch (...) {
+        // Either no storage was allocated, or the constructor threw and unwound itself:
+        // there is no completed tree to destroy, only raw storage to release.
+        if (tree != nullptr) {
+            api.operatorDelete(tree);
+        }
+        for (ml::NamedValue& entry : description) {
+            api.valueDtor(&entry.value);
+        }
+        throw;
+    }
+
+    // The plugin's constructor has copied the properties into the tree, so the
+    // description Values are ours to destroy now.
+    for (ml::NamedValue& entry : description) {
+        api.valueDtor(&entry.value);
+    }
+
+    try {
+        appendDescription(list, tree);
+    }
+    catch (...) {
+        // The list is as it was: appendDescription only changes it once its fresh buffer
+        // exists. The tree is complete and nobody owns it, so destroy it the way the
+        // plugin's unique_ptr<PropertyTree> deleter does — destructor first, then release
+        // of the object's storage.
+        api.propertyTreeDtor(tree);
+        api.operatorDelete(tree);
+        throw;
+    }
+}
+
+template <size_t N>
+void appendOneDescription(
+    const ml::Api& api, RawVector& list, std::array<ml::NamedValue, N>& description
+)
+{
+    appendOneDescription(api, list, description, std::make_index_sequence<N>{});
+}
+
+} // namespace
+
 void addModParamDescriptions(const ml::Api& api, RawVector* list)
 {
     if (list == nullptr) {
         return;
     }
     for (size_t i = 0; i < 3; ++i) {
-        // The properties live here until the plugin has copied them.
         std::array<ml::NamedValue, kDescriptionValueCount> description{};
         makeDescription(api, description, kModParamNames[i], kModParamDefaults[i]);
-
-        // The initializer_list copies the entries bitwise into its backing array, and
-        // those copies are raw bytes as far as this code is concerned: the compiler
-        // never destroys them (ml::Value is a plain struct here), and the constructor
-        // only reads them. The originals in `description` are destroyed through the
-        // object that holds them, whose inline dataPtrs point at themselves — exactly
-        // what the stock code does with its six temporaries after the tree is built.
-        const std::initializer_list<ml::NamedValue> items{
-            description[0], description[1], description[2], description[3]
-        };
-
-        void* const tree = api.operatorNew(b203::kPropertyTreeSize);
-        api.propertyTreeCtor(tree, items);
-        for (ml::NamedValue& entry : description) {
-            api.valueDtor(&entry.value);
-        }
-
-        appendDescription(*list, tree);
+        appendOneDescription(api, *list, description);
     }
 
     // Their locks, as the second pass of buildSynthParameters makes one for every
@@ -123,20 +181,7 @@ void addModParamDescriptions(const ml::Api& api, RawVector* list)
 
         std::array<ml::NamedValue, kLockDescriptionValueCount> description{};
         makeLockDescription(api, description, lockName.c_str());
-
-        // Built and destroyed as the parameters' trees above are: from bitwise copies,
-        // through the objects that hold the Values.
-        const std::initializer_list<ml::NamedValue> items{
-            description[0], description[1], description[2], description[3], description[4]
-        };
-
-        void* const tree = api.operatorNew(b203::kPropertyTreeSize);
-        api.propertyTreeCtor(tree, items);
-        for (ml::NamedValue& entry : description) {
-            api.valueDtor(&entry.value);
-        }
-
-        appendDescription(*list, tree);
+        appendOneDescription(api, *list, description);
     }
 }
 

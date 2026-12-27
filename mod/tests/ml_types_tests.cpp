@@ -8,6 +8,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <new>
+#include <string>
 
 TEST(ml_layouts_match_the_plugin)
 {
@@ -33,6 +35,87 @@ TEST(makePath_hashes_segments_like_the_plugin)
     // The other segment hashes the plan pinned against the plugin.
     CHECK_EQ(makePath("osc/am").elements[1], uint64_t{0x089c3707b5458253ull});
     CHECK_EQ(makePath("osc/timbre_mod").elements[1], uint64_t{0x70f2598c2d72dd1full});
+}
+
+TEST(makePath_treats_null_and_empty_texts_as_the_empty_path)
+{
+    using namespace aalto2mod::ml;
+    // A null text and an empty text both stop before any segment: no elements, no size.
+    const Path fromNull = makePath(nullptr);
+    const Path fromEmpty = makePath("");
+    for (const Path* path : {&fromNull, &fromEmpty}) {
+        CHECK_EQ(path->size, uint8_t{0});
+        CHECK_EQ(path->copy, false);
+        for (uint64_t element : path->elements) {
+            CHECK_EQ(element, uint64_t{0});
+        }
+    }
+}
+
+TEST(makePath_skips_leading_consecutive_and_trailing_slashes)
+{
+    using namespace aalto2mod::ml;
+    // The same two segments as "osc/fm", with every empty segment around and between them
+    // skipped: none is hashed and none counts towards size.
+    const Path plain = makePath("osc/fm");
+    const Path slashed = makePath("/osc//fm/");
+    CHECK_EQ(slashed.size, uint8_t{2});
+    CHECK_EQ(slashed.copy, false);
+    CHECK_EQ(slashed.elements[0], uint64_t{0x19feb01921c2125cull}); // "osc"
+    CHECK_EQ(slashed.elements[1], uint64_t{0x08985707b541cfdcull}); // "fm"
+    CHECK_EQ(slashed.elements[2], uint64_t{0});
+    CHECK(std::memcmp(slashed.elements, plain.elements, sizeof slashed.elements) == 0);
+
+    // A text of slashes only leaves the empty path.
+    const Path slashes = makePath("///");
+    CHECK_EQ(makePath("/").size, uint8_t{0});
+    CHECK_EQ(slashes.size, uint8_t{0});
+    for (uint64_t element : slashes.elements) {
+        CHECK_EQ(element, uint64_t{0});
+    }
+
+    // More slashes between and around the same two names still give "osc" and "fm".
+    const Path more = makePath("//osc///fm//");
+    CHECK_EQ(more.size, uint8_t{2});
+    CHECK_EQ(more.elements[0], uint64_t{0x19feb01921c2125cull});
+    CHECK_EQ(more.elements[1], uint64_t{0x08985707b541cfdcull});
+}
+
+TEST(makePath_stops_at_the_plugins_fifteen_elements)
+{
+    using namespace aalto2mod::ml;
+    std::string fifteen;
+    for (int i = 0; i < 15; ++i) {
+        if (i != 0) {
+            fifteen += '/';
+        }
+        fifteen += "s" + std::to_string(i);
+    }
+    const Path path15 = makePath(fifteen.c_str());
+    CHECK_EQ(path15.size, uint8_t{15});
+    CHECK_EQ(path15.copy, false);
+    for (int i = 0; i < 15; ++i) {
+        const std::string segment = "s" + std::to_string(i);
+        CHECK_EQ(
+            path15.elements[i],
+            hashSegment(segment.data(), segment.data() + segment.size())
+        );
+    }
+
+    // A sixteenth segment is ignored: the size stays 15 and the first fifteen elements are
+    // exactly those of the fifteen-segment path. Nothing is written past elements[14],
+    // and the sixteenth segment is not hashed into the last element.
+    const Path path16 = makePath((fifteen + "/s15").c_str());
+    CHECK_EQ(path16.size, uint8_t{15});
+    CHECK_EQ(path16.copy, false);
+    CHECK(std::memcmp(path16.elements, path15.elements, sizeof path16.elements) == 0);
+    constexpr char kSixteenth[] = "s15";
+    CHECK(path16.elements[14] != hashSegment(kSixteenth, kSixteenth + 3));
+
+    // A trailing slash after the fifteenth segment adds no element.
+    const Path trailing = makePath((fifteen + "/").c_str());
+    CHECK_EQ(trailing.size, uint8_t{15});
+    CHECK(std::memcmp(trailing.elements, path15.elements, sizeof trailing.elements) == 0);
 }
 
 TEST(Vec2_lays_out_vptr_x_y_like_the_plugin)
@@ -109,6 +192,13 @@ TEST(pluginApi_points_at_the_address_table)
     CHECK_EQ(
         reinterpret_cast<uintptr_t>(api.operatorNew), uintptr_t{aalto2mod::b203::kFnOperatorNew}
     );
+    // operatorDelete is the mod's own entry, not a plugin address: the plugin's operator
+    // new is the process's global __Znwm, so the matching release is the process's global
+    // operator delete. Releasing global-new memory through the entry is valid.
+    CHECK(api.operatorDelete != nullptr);
+    if (api.operatorDelete != nullptr) {
+        api.operatorDelete(::operator new(16));
+    }
     CHECK_EQ(
         reinterpret_cast<uintptr_t>(api.propertyTreeCtor),
         uintptr_t{aalto2mod::b203::kFnPropertyTreeCtor}

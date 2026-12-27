@@ -1,13 +1,16 @@
 #pragma once
 
 // Plain implementations of the ml::Api entries a unit test needs: floats, ints and
-// short texts are stored inline in localData, type and sizeInBytes are set, and
-// runtimePath is makePath. An entry gets a fake implementation when a test first
-// needs it; the entries left null here are realFloatValueAtPath and valueEq.
-// realFloatValueAtPath is faked in osc_state_tests.cpp, the one place it is read, and
-// treeValueAt answers from the fake property trees below. addUniqueToggle,
-// addControlLabel and propertyTreeCtor build nothing and valueDtor frees nothing: each
-// only records what it was handed, in one of the lists in front of fakeApi.
+// short texts are stored inline in localData as the plugin stores them (a text as
+// strlen bytes with no terminator), type and sizeInBytes are set, and runtimePath is
+// makePath. An entry gets a fake implementation when a test first needs it; the entries
+// left null here are realFloatValueAtPath and valueEq. realFloatValueAtPath is faked in
+// osc_state_tests.cpp, the one place it is read, and treeValueAt answers from the fake
+// property trees below. addUniqueToggle, addControlLabel and propertyTreeCtor build
+// nothing, propertyTreeDtor destroys nothing and valueDtor frees nothing: each only
+// records what it was handed, in one of the lists in front of fakeApi. operatorNew
+// allocates with malloc, and operatorDelete records the pointer it is given and frees
+// it, so a test can see a tree destroyed and then released as two separate calls.
 //
 // Like the plugin's inline values, the fakes point dataPtr at the Value itself. A
 // bitwise copy of such a value keeps pointing at its original, which the plugin's
@@ -136,6 +139,23 @@ inline std::vector<Value*>& fakeDestroyedValues()
     return values;
 }
 
+// The trees the fake propertyTreeDtor was handed, in order. The fake builds no tree
+// nodes, so a destruction is only recorded; the storage is still released separately
+// through operatorDelete.
+inline std::vector<void*>& fakeDestroyedTrees()
+{
+    static std::vector<void*> trees;
+    return trees;
+}
+
+// The pointers the fake operatorDelete was handed, in order. They are kept only as
+// values to compare; the memory they name is already freed.
+inline std::vector<void*>& fakeDeletedPointers()
+{
+    static std::vector<void*> pointers;
+    return pointers;
+}
+
 // Forgets every recorded call. A test calls this before it reads the records.
 inline void clearFakeCalls()
 {
@@ -143,6 +163,8 @@ inline void clearFakeCalls()
     fakeLabelCalls().clear();
     fakeTreeCalls().clear();
     fakeDestroyedValues().clear();
+    fakeDestroyedTrees().clear();
+    fakeDeletedPointers().clear();
 }
 
 // ---- The fake property trees behind treeValueAt ---------------------------------------------
@@ -238,7 +260,10 @@ inline Api fakeApi()
     api.runtimePath = [](const char* text) -> Path { return makePath(text); };
 
     api.valueFromCString = [](Value* v, const char* text) {
-        const size_t bytes = std::strlen(text) + 1; // short texts only: localData holds 48
+        // As ml::Value(const char*) stores it: strlen bytes, no terminator. A caller's
+        // storage is zero-initialized, so the byte after the text stays '\0' where a test
+        // reads it as a C string. Short texts only: localData holds 48 bytes.
+        const size_t bytes = std::strlen(text);
         v->type = kText;
         v->sizeInBytes = static_cast<uint32_t>(bytes);
         std::memcpy(v->localData, text, bytes);
@@ -268,12 +293,18 @@ inline Api fakeApi()
         v->dataPtr = v;
     };
 
-    // The fakes never allocate, so there is nothing to release. The calls are kept,
-    // because a test checks that every Value built for the plugin is destroyed, once
-    // and through the object that holds it.
+    // The fakes never allocate for a Value, so there is nothing to release. The calls are
+    // kept, because a test checks that every Value built for the plugin is destroyed,
+    // once and through the object that holds it.
     api.valueDtor = [](Value* v) { fakeDestroyedValues().push_back(v); };
 
+    // A tree from operatorNew is malloc memory until the list owns it; operatorDelete
+    // records the pointer and releases it the same way.
     api.operatorNew = [](size_t bytes) -> void* { return std::malloc(bytes); };
+    api.operatorDelete = [](void* pointer) {
+        fakeDeletedPointers().push_back(pointer);
+        std::free(pointer);
+    };
 
     // The tree is left as operatorNew gave it; only what it was to be built from is kept.
     api.propertyTreeCtor = [](void* tree, const std::initializer_list<NamedValue>& entries) {
@@ -286,6 +317,10 @@ inline Api fakeApi()
         }
         fakeTreeCalls().push_back(std::move(call));
     };
+
+    // The tree is not modelled, so destroying it only records that the code under test
+    // called the destructor on a constructed tree; operatorDelete frees the storage.
+    api.propertyTreeDtor = [](void* tree) { fakeDestroyedTrees().push_back(tree); };
 
     // What the plugin answers for a path the tree lacks: one shared, default-constructed
     // Value, whose type is undefined.

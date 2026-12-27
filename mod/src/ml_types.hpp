@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <new>
 
 namespace aalto2mod::ml {
 
@@ -103,7 +104,15 @@ struct Api {
     void (*valueFromFloats)(Value*, std::initializer_list<float>);
     void (*valueDtor)(Value*);
     void* (*operatorNew)(size_t);
+    // The matching release for a tree from operatorNew. The plugin's operatorNew entry
+    // is the global __Znwm (kFnOperatorNew is its stub), so the release is the process's
+    // global operator delete; see pluginApi below.
+    void (*operatorDelete)(void*);
     void (*propertyTreeCtor)(void* self, const std::initializer_list<NamedValue>&);
+    // ~ml::PropertyTree(), complete object destructor: destroys the root Value and every
+    // child map node, but not the 88-byte object's storage, which goes back through
+    // operatorDelete. Only valid on a tree whose propertyTreeCtor succeeded.
+    void (*propertyTreeDtor)(void* self);
     float (*realFloatValueAtPath)(const void* store, Path);
     const Value* (*treeValueAt)(const void* tree, Path);
     bool (*valueEq)(const Value*, const Value*);
@@ -117,9 +126,11 @@ struct Api {
     VactrolBlock (*vactrolProcessBlock)(void* self, const float* x);
 };
 
-// The same 64-bit FNV-1a of each '/'-separated segment as ml::runtimePath, without
-// reading the plugin: the constants in the plan ("osc" 0x19feb01921c2125c and so on)
-// are plain FNV-1a over the segment bytes, no terminator.
+// The same 64-bit FNV-1a of each non-empty '/'-separated segment as ml::runtimePath,
+// without reading the plugin: the constants in the plan ("osc" 0x19feb01921c2125c and
+// so on) are plain FNV-1a over the segment bytes, no terminator. The plugin registers
+// each segment in its symbol table and stores the hash that returns; the hash is all
+// the mod needs.
 inline constexpr uint64_t hashSegment(const char* begin, const char* end)
 {
     uint64_t hash = 0xcbf29ce484222325; // the FNV-1a offset basis
@@ -130,26 +141,45 @@ inline constexpr uint64_t hashSegment(const char* begin, const char* end)
     return hash;
 }
 
+// ml::runtimePath (0x2778cc-0x2779f0), segment for segment:
+//   - a null or empty text, or one of '/' only, makes the empty path (size 0);
+//   - every run of '/' is skipped, so leading, repeated and trailing slashes never
+//     make an empty segment: "/osc//fm/" is the two-element path "osc/fm";
+//   - once kPathElementCount (15) segments are stored, any further segment is ignored:
+//     the plugin compares its size against 0xe before storing and never writes past
+//     elements[14].
+// The plugin zeroes the 15 elements, size and copy first (the first 122 of its 128
+// bytes; the last six are left as they were). Path{} zeroes all 128, so every byte a
+// comparison reads is zeroed and the trailing padding is at least as defined.
 inline constexpr Path makePath(const char* text)
 {
     Path path{};
     path.copy = false;
-    const char* segment = text;
-    for (const char* p = text;; ++p) {
-        if (*p == '/' || *p == '\0') {
-            path.elements[path.size++] = hashSegment(segment, p);
-            if (*p == '\0') {
-                break;
-            }
-            segment = p + 1;
+    if (text == nullptr) {
+        return path;
+    }
+    const char* p = text;
+    while (path.size < b203::kPathElementCount) {
+        while (*p == '/') {
+            ++p;
         }
+        if (*p == '\0') {
+            break;
+        }
+        const char* const segment = p;
+        while (*p != '/' && *p != '\0') {
+            ++p;
+        }
+        path.elements[path.size++] = hashSegment(segment, p);
     }
     return path;
 }
 
-// The plugin calls, read once: every entry is pluginImageBase() plus its b203::kFn…
-// constant. In a process without the plugin (the unit tests) the base is 0 and the
-// entries are the unslid addresses themselves.
+// The plugin calls, read once: every plugin entry is pluginImageBase() plus its
+// b203::kFn… constant, except operatorDelete, the process's global one. In a process
+// without the plugin (the unit tests) the base is 0 and the entries are the unslid
+// addresses themselves.
+
 inline const Api& pluginApi()
 {
     static const Api api = [] {
@@ -168,8 +198,14 @@ inline const Api& pluginApi()
         table.valueDtor = reinterpret_cast<decltype(table.valueDtor)>(base + b203::kFnValueDtor);
         table.operatorNew =
             reinterpret_cast<decltype(table.operatorNew)>(base + b203::kFnOperatorNew);
+        // A captureless lambda converts to the plain function pointer the table holds.
+        // There is no plugin delete entry to point at: the plugin's operator new is the
+        // global __Znwm, so its matching release is the process's global operator delete.
+        table.operatorDelete = [](void* pointer) { ::operator delete(pointer); };
         table.propertyTreeCtor =
             reinterpret_cast<decltype(table.propertyTreeCtor)>(base + b203::kFnPropertyTreeCtor);
+        table.propertyTreeDtor =
+            reinterpret_cast<decltype(table.propertyTreeDtor)>(base + b203::kFnPropertyTreeDtor);
         table.realFloatValueAtPath = reinterpret_cast<decltype(table.realFloatValueAtPath)>(
             base + b203::kFnRealFloatValueAtPath
         );
