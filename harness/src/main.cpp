@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,7 @@ constexpr double kDefaultRate = 48000.0;
 constexpr int kDefaultBlock = 64;
 constexpr int kDefaultNote = 69;
 constexpr double kDefaultVelocity = 0.8;
+constexpr int kMaxBlock = 65536;
 
 int usage(const char* message = nullptr)
 {
@@ -72,6 +74,8 @@ double parseNumber(const std::string& text, const char* what)
     const double value = std::strtod(text.c_str(), &end);
     if (end == text.c_str() || *end != '\0')
         fail(std::string(what) + " is not a number: '" + text + "'");
+    if (!std::isfinite(value))
+        fail(std::string(what) + " is not a finite number: '" + text + "'");
     return value;
 }
 
@@ -175,17 +179,25 @@ int cmdRender(int argc, char** argv)
             rate = parseNumber(nextValue(argc, argv, arg, flag.c_str()), "--rate");
         else if (flag == "--block") {
             const double value = parseNumber(nextValue(argc, argv, arg, flag.c_str()), "--block");
+            if (!(value >= 1.0) || value > static_cast<double>(kMaxBlock) ||
+                std::trunc(value) != value)
+                fail(
+                    "--block must be a whole number from 1 to " + std::to_string(kMaxBlock)
+                );
             block = static_cast<int>(value);
-            if (block < 1)
-                fail("--block must be at least 1");
         }
         else if (flag == "--note") {
             const std::string value = nextValue(argc, argv, arg, flag.c_str());
             const auto colon = value.find(':');
             if (colon == std::string::npos)
                 fail("--note needs pitch:velocity, got '" + value + "'");
-            note = static_cast<int>(parseNumber(value.substr(0, colon), "--note pitch"));
+            const double pitch = parseNumber(value.substr(0, colon), "--note pitch");
+            if (!(pitch >= 0.0) || pitch > 127.0 || std::trunc(pitch) != pitch)
+                fail("--note pitch must be a whole MIDI note from 0 to 127");
+            note = static_cast<int>(pitch);
             velocity = parseNumber(value.substr(colon + 1), "--note velocity");
+            if (std::fabs(velocity) > static_cast<double>(std::numeric_limits<float>::max()))
+                fail("--note velocity is too large to fit a 32-bit float");
         }
         else if (flag == "--plain" || flag == "--norm") {
             const std::string value = nextValue(argc, argv, arg, flag.c_str());
@@ -213,6 +225,21 @@ int cmdRender(int argc, char** argv)
     }
     if (outPath.empty())
         fail("render needs --out");
+    if (!(seconds > 0.0))
+        fail("--seconds must be a finite positive number");
+    if (!(rate > 0.0) || std::trunc(rate) != rate ||
+        rate > static_cast<double>(std::numeric_limits<int32_t>::max()))
+        fail("--rate must be a whole positive number no greater than 2147483647");
+    const double frameEstimate = seconds * rate;
+    if (!std::isfinite(frameEstimate) ||
+        frameEstimate >= static_cast<double>(std::numeric_limits<long long>::max()))
+        fail("render is too long: --seconds times --rate does not fit a frame count");
+    const long long totalFrames = std::llround(frameEstimate);
+    if (totalFrames < 1)
+        fail("--seconds is too short to render one frame at --rate");
+    if (static_cast<uint64_t>(totalFrames) >
+        static_cast<uint64_t>(std::numeric_limits<size_t>::max() / (2u * sizeof(float))))
+        fail("render is too long: the output sample buffer does not fit in memory");
 
     harness::Plugin plugin(bundle);
     if (!loadPath.empty())
@@ -224,7 +251,6 @@ int cmdRender(int argc, char** argv)
 
     plugin.prepare(rate, block);
 
-    const auto totalFrames = static_cast<long long>(std::llround(seconds * rate));
     std::vector<float> samples;
     samples.reserve(static_cast<size_t>(totalFrames) * 2u);
 
@@ -286,7 +312,10 @@ int cmdCompare(const std::string& pathA, const std::string& pathB)
     if (a.channels != b.channels || a.sampleRate != b.sampleRate || a.frames() != b.frames())
         fail("cannot compare '" + pathA + "' and '" + pathB + "': the files differ in shape");
     const auto d = harness::analysis::compare(a.samples, b.samples);
-    std::printf("{\"max_abs_diff\": %.17g, \"num_diff\": %lld}\n", d.max_abs_diff, d.num_diff);
+    std::printf(
+        "{\"max_abs_diff\": %.17g, \"num_diff\": %lld, \"nonfinite_diff\": %lld}\n",
+        d.max_abs_diff, d.num_diff, d.nonfinite_diff
+    );
     return 0;
 }
 

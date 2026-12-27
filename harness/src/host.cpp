@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -45,6 +46,9 @@ namespace StringConvert = VST3::StringConvert;
 #endif
 
 namespace {
+
+// Keep in sync with the CLI's --block bound (main.cpp).
+constexpr int kMaxBlockSize = 65536;
 
 // The harness's own IComponentHandler, after the simple reference implementation in
 // the SDK's editorhost sample: Aalto may call performEdit while it renders, and the
@@ -292,6 +296,19 @@ void Plugin::setPlain(uint32_t id, double v)
 
 void Plugin::prepare(double sampleRate, int blockSize)
 {
+    if (!std::isfinite(sampleRate) || !(sampleRate > 0.0) ||
+        std::trunc(sampleRate) != sampleRate ||
+        sampleRate > static_cast<double>(std::numeric_limits<int32_t>::max()))
+        fail(
+            "prepare needs a whole sample rate from 1 to 2147483647, got " +
+            std::to_string(sampleRate)
+        );
+    if (blockSize < 1 || blockSize > kMaxBlockSize)
+        fail(
+            "prepare needs a block size from 1 to " + std::to_string(kMaxBlockSize) +
+            ", got " + std::to_string(blockSize)
+        );
+
     IComponent* component = impl_->component;
     impl_->processor = U::cast<IAudioProcessor>(impl_->component);
     if (!impl_->processor)
@@ -424,6 +441,13 @@ void Plugin::process(int frames, float* stereoOut)
     auto& impl = *impl_;
     if (!impl.processing)
         fail("process before prepare");
+    if (frames < 1 || frames > impl.blockSize)
+        fail(
+            "process needs a frame count from 1 to the prepared block size (" +
+            std::to_string(impl.blockSize) + "), got " + std::to_string(frames)
+        );
+    if (!stereoOut)
+        fail("process needs a non-null stereo output buffer");
 
     // Deliver the note events and the parameter changes queued since the last block.
     impl.events.clear();

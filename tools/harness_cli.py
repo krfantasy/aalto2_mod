@@ -34,7 +34,9 @@ def pristine() -> Path:
 
 
 def modded() -> Path:
-    """`build/modded/Aalto 2.vst3`, patched again whenever the dylib is newer."""
+    """`build/modded/Aalto 2.vst3`, rebuilt whenever its content stamp no longer matches
+    the current dylib, vendor executable, patcher sources or the bundle's recorded output
+    bytes; file timestamps are not consulted."""
     from tools import bundles
     return bundles.modded_bundle()
 
@@ -76,7 +78,13 @@ def render(bundle, out, *flags, env=None) -> Path:
 
 
 def compare(a, b) -> dict:
-    """`max_abs_diff` and `num_diff` between two WAV files."""
+    """`max_abs_diff`, `num_diff` and `nonfinite_diff` between two WAV files.
+
+    `max_abs_diff` is the largest absolute difference over differing sample pairs where
+    both values are finite; `num_diff` counts every sample that is not bitwise identical
+    (including -0.0 vs 0.0 and non-finite values); `nonfinite_diff` counts the differing
+    samples where at least one side is NaN or infinite. Non-finite pairs never contribute
+    to `max_abs_diff`."""
     return json.loads(run("compare", str(a), str(b)))
 
 
