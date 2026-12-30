@@ -22,8 +22,21 @@ BUILD = ROOT / "build"
 DYLIB_NAME = "libaalto2mod.dylib"
 DYLIB = BUILD / DYLIB_NAME
 EXECUTABLE = Path("Contents/MacOS/Aalto 2")
+INFO_PLIST = Path("Contents/Info.plist")
 PRISTINE_COPY = BUILD / "pristine" / PRISTINE_BUNDLE.name
-MODDED_BUNDLE = BUILD / "modded" / PRISTINE_BUNDLE.name
+# The modded bundle is built under its own name and reports its own plugin name and ID
+# to the host, so it is told apart from the vendor's `Aalto 2.vst3` in the folder and in a
+# DAW. The VST3 class id is derived from the CLAP plugin id, so both change together.
+# The executable inside keeps the vendor's name (`EXECUTABLE`), which is what Info.plist's
+# CFBundleExecutable still says.
+MODDED_PLUGIN_NAME = "Aalto 2 Modded"
+# The shipped CLAP plugin id is "Aalto 2-id" (10 bytes). The wrapper's plugin_create
+# also compares against that in-place string, so the modded id keeps the same width and
+# overwrites it in place; the VST3 class UID is derived from it.
+MODDED_PLUGIN_ID = "Aalto2-Mod"
+MODDED_BUNDLE_ID = "com.madronalabs.aalto2.modded"
+MODDED_NAME = MODDED_PLUGIN_NAME + ".vst3"
+MODDED_BUNDLE = BUILD / "modded" / MODDED_NAME
 # What else decides what the patched bundle holds: the two modules that make it. A
 # change to either rebuilds the bundle even when no dylib or bundle timestamp moved.
 # A test can replace this tuple with temporary files to exercise that.
@@ -32,7 +45,7 @@ PATCHER_SOURCES = (
     (ROOT / "tools" / "patch_bundle.py").resolve(),
 )
 STAMP_NAME = ".aalto2mod-patch-stamp.json"
-STAMP_FORMAT = 1
+STAMP_FORMAT = 2
 # The vendor's bundle as tools/install_mod.sh keeps it on its first run.
 BACKUP = ROOT / "backup" / (PRISTINE_BUNDLE.name + ".orig")
 
@@ -118,9 +131,14 @@ def _modded_inputs() -> dict[str, object]:
 def _modded_outputs(bundle: Path) -> dict[str, str] | None:
     executable = bundle / EXECUTABLE
     dylib = bundle / EXECUTABLE.parent / DYLIB_NAME
-    if not executable.is_file() or not dylib.is_file():
+    info_plist = bundle / INFO_PLIST
+    if not executable.is_file() or not dylib.is_file() or not info_plist.is_file():
         return None
-    return {"executable_sha256": _digest(executable), "dylib_sha256": _digest(dylib)}
+    return {
+        "executable_sha256": _digest(executable),
+        "dylib_sha256": _digest(dylib),
+        "info_plist_sha256": _digest(info_plist),
+    }
 
 
 def _stamp_path(bundle: Path) -> Path:
@@ -154,7 +172,7 @@ def _modded_bundle_is_current(bundle: Path) -> bool:
 
 
 def modded_bundle() -> Path:
-    """`build/modded/Aalto 2.vst3`, rebuilt when missing, when its content stamp does
+    """`build/modded/Aalto 2 Modded.vst3`, rebuilt when missing, when its content stamp does
     not match the current inputs, or when the bundle no longer holds the bytes that
     stamp recorded. Dates are not consulted: touching a file changes nothing, and a
     changed patcher source or a restored old timestamp rebuilds the bundle."""
@@ -172,7 +190,7 @@ def pristine_executable() -> Path:
 
 
 def modded_executable() -> Path:
-    """`Contents/MacOS/Aalto 2` of the modded bundle."""
+    """`Contents/MacOS/Aalto 2` of the modded bundle (`build/modded/Aalto 2 Modded.vst3`)."""
     return modded_bundle() / EXECUTABLE
 
 

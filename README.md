@@ -25,7 +25,13 @@ be read start to finish:
   bundle. Seven hooks, one at each of seven sites, each checked against the instruction
   word it expects, hand moments of the plugin's audio and UI paths to the dylib through
   branch stubs in the binary's own code cave; the patched pages are made writable,
-  changed, and made executable again; the bundle is re-signed ad hoc.
+  changed, and made executable again; the bundle is re-signed ad hoc. The modded build
+  also reports its own identity: the plugin descriptor's `name` pointer is retargeted to
+  `Aalto 2 Modded` in the arm64 slice's header padding, its in-place id string is
+  overwritten with the same-width `Aalto2-Mod` (the wrapper's `plugin_create` also
+  compares against that string directly), and the bundle's `Info.plist` name and bundle
+  identifier are changed to match. The VST3 class id is derived from the CLAP plugin id,
+  so the modded build gets its own VST3 class id too.
 - **State for the audio thread.** The routes need per-oscillator memory: a lock-free
   table of 256 entries whose owner, pin count and generation share one atomic word. A
   thread reads or resets an entry only while it holds a pin on it; the voice hook pins
@@ -149,8 +155,16 @@ non-zero exit status.
 |---|---|
 | `build/libaalto2mod.dylib` | the mod itself |
 | `build/pristine/Aalto 2.vst3` | a copy of the vendor's bundle |
-| `build/modded/Aalto 2.vst3` | that copy, with one load command added to its arm64 slice and the dylib inside |
+| `build/modded/Aalto 2 Modded.vst3` | that copy under the modded name and plugin name, with one load command added to its arm64 slice and the dylib inside |
 | `backup/Aalto 2.vst3.orig` | the backup of the vendor's bundle that `tools/install_mod.sh` keeps |
+
+The modded bundle is named `Aalto 2 Modded.vst3` and reports `Aalto 2 Modded` as its
+plugin name to the host, so a DAW lists it under that name rather than `Aalto 2`. Inside,
+the executable is still `Contents/MacOS/Aalto 2` (what `Info.plist`'s `CFBundleExecutable`
+names) and the version is the vendor's 2.0.3. Its plugin id is `Aalto2-Mod`, which
+gives it its own VST3 class id (`415471CE…`) and its bundle identifier is
+`com.madronalabs.aalto2.modded`, so a host can list it beside the vendor's `Aalto 2`
+(`31DA39A2…`) instead of taking one for the other.
 
 `build/modded` carries a content stamp of the dylib, the pristine executable, the
 patcher sources and the bytes the build wrote. `tools/bundles.py` rebuilds it on any
@@ -188,7 +202,7 @@ From the repository's folder:
 ```sh
 cmake -S . -B build -DSMTG_ENABLE_VST3_HOSTING_EXAMPLES=ON
 cmake --build build --target editorhost
-arch -arm64 build/bin/Release/editorhost.app/Contents/MacOS/editorhost "$PWD/build/modded/Aalto 2.vst3"
+arch -arm64 build/bin/Release/editorhost.app/Contents/MacOS/editorhost "$PWD/build/modded/Aalto 2 Modded.vst3"
 ```
 
 The VST3 SDK's editor host opens the modded editor: the toggles can be seen and clicked.
@@ -237,6 +251,32 @@ Every copy of the vendor's bundle that this repository holds is ignored by git, 
 somewhere outside the repository, and do not clean ignored files: without the backup,
 `tools/restore_original.sh` has nothing to restore from.
 
+## Install beside the original, in your user folder
+
+`tools/install.sh` installs the built modded bundle as `Aalto 2 Modded.vst3` in
+`~/Library/Audio/Plug-Ins/VST3/`. It is a user-level install: no sudo, no backup and no
+restore, and the vendor's `Aalto 2.vst3` in that folder, if there is one, is left alone.
+The host lists the installed plugin as `Aalto 2 Modded`.
+
+1. Quit Live and every other program that uses VST3 plugins.
+2. Run `tools/build.sh` once, so that `build/modded/Aalto 2 Modded.vst3` is current.
+3. Run `tools/install.sh`.
+4. Start Live and let it rescan the plugins.
+
+What the script does:
+
+- It makes `build/modded/Aalto 2 Modded.vst3` current with `tools/bundles.py`, and
+  checks that the dylib inside is the one that was built.
+- It creates `~/Library/Audio/Plug-Ins/VST3/` if it does not exist.
+- It copies the bundle into the folder under a temporary name, checks the copy, exchanges
+  it with an older `Aalto 2 Modded.vst3` if there is one, and removes the old copy last.
+- It refuses to replace anything at `Aalto 2 Modded.vst3` that is not a modded Aalto 2.
+- It prints the SHA-256 of the installed binary and the command to remove it.
+
+To install into another folder: `AALTO2MOD_INSTALL_DIR=/some/folder tools/install.sh`.
+To remove the modded bundle:
+`rm -rf "$HOME/Library/Audio/Plug-Ins/VST3/Aalto 2 Modded.vst3"`.
+
 ## Restore
 
 ```sh
@@ -270,9 +310,9 @@ holds for no other build.
 ## Known limits
 
 - **Only the arm64 slice is modded.** The code and data of the x86_64 slice are the
-  vendor's still, so a host running under Rosetta loads the stock plugin. Signing the
-  patched bundle signs both slices: in the x86_64 slice the signature and three header
-  fields differ from the vendor's file.
+  vendor's still (including its `Aalto 2` name and vendor class id), so a host running
+  under Rosetta loads the stock plugin. Signing the patched bundle signs both slices: in
+  the x86_64 slice the signature and three header fields differ from the vendor's file.
 - **AM at exactly a 1:1 ratio, in phase, gives a DC offset.** Carrier times modulator is
   a one-sided signal then (mean +0.100 at full depth, measured). Nothing removes it.
 - **The vactrol is the plugin's own, and so is its tail.** It is tuned for the host's

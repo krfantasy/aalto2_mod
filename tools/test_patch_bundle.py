@@ -3,6 +3,7 @@ a bundle is (the vendor's build, a modded one), and where the pristine copy unde
 build/ comes from."""
 
 import os
+import plistlib
 import shutil
 import struct
 import subprocess
@@ -148,6 +149,75 @@ class PatchBundleTests(unittest.TestCase):
         self.assertEqual(patch_bundle.classify(bundles.pristine_bundle()), patch_bundle.VENDOR)
         self.assertEqual(patch_bundle.classify(self.modded()), patch_bundle.MODDED)
 
+    def test_the_modded_bundle_is_built_under_its_own_name(self):
+        """The build produces `build/modded/Aalto 2 Modded.vst3`, beside the vendor-named
+        pristine copy, with the mod's dylib inside and the executable keeping its vendor
+        name (what Info.plist names as CFBundleExecutable)."""
+        bundle = self.modded()
+        self.assertEqual(bundle, bundles.BUILD / "modded" / "Aalto 2 Modded.vst3")
+        self.assertEqual(bundle.name, "Aalto 2 Modded.vst3")
+        self.assertEqual(bundles.pristine_bundle().name, "Aalto 2.vst3")
+        self.assertNotEqual(bundle.name, bundles.pristine_bundle().name)
+        self.assertTrue((bundle / bundles.EXECUTABLE).is_file())
+        self.assertTrue((bundle / bundles.EXECUTABLE.parent / bundles.DYLIB_NAME).is_file())
+
+    def test_set_plugin_identity_relocates_the_name_and_rewrites_the_id_in_place(self):
+        """The longer plugin name moves into the header padding; the new id is the vendor
+        id's width and overwrites `Aalto 2-id` in place, so both the descriptor and the
+        wrapper's hard-coded comparison of that string see it. Only the name pointer and
+        those bytes change."""
+        arm64 = bundles.slice(bundles.pristine_executable().read_bytes(), "arm64")
+        old_name = b"Aalto 2\0"
+        old_id = b"Aalto 2-id\0"
+        name_pointer = arm64.index(struct.pack("<Q", arm64.index(old_name)))
+        old_id_offset = arm64.index(old_id)
+        id_pointer = arm64.index(struct.pack("<Q", old_id_offset))
+        patched = patch_bundle.set_plugin_identity(arm64, "Aalto 2 Modded", "Aalto2-Mod")
+        self.assertEqual(len(patched), len(arm64))
+        name_offset = struct.unpack_from("<Q", patched, name_pointer)[0]
+        self.assertEqual(struct.unpack_from("<Q", patched, id_pointer)[0], old_id_offset)
+        self.assertNotEqual(name_offset, arm64.index(old_name))
+        self.assertLess(name_offset, patch_bundle.FIRST_SECTION)
+        self.assertEqual(patched[old_id_offset:old_id_offset + len(old_id)], b"Aalto2-Mod\0")
+        expected = bytearray(arm64)
+        expected[name_offset:name_offset + len(b"Aalto 2 Modded\0")] = b"Aalto 2 Modded\0"
+        expected[old_id_offset:old_id_offset + len(old_id)] = b"Aalto2-Mod\0"
+        struct.pack_into("<Q", expected, name_pointer, name_offset)
+        self.assertEqual(patched, bytes(expected))
+
+    def test_modded_bundle_reports_its_own_name_and_class_id_to_the_host(self):
+        """The VST3 factory's class info, what a DAW lists the plugin as, is the modded
+        name and its own class id, derived from the changed CLAP plugin id; the pristine
+        bundle still reports the vendor's name and class id. Version and vendor stay."""
+        harness = bundles.ROOT / "build" / "harness" / "aalto2_harness"
+        if not harness.is_file():
+            self.skipTest(f"{harness} is missing")
+
+        def info(bundle: Path) -> str:
+            return subprocess.run([str(harness), "info", str(bundle)], check=True,
+                                  capture_output=True, text=True).stdout
+
+        modded = info(self.modded())
+        self.assertIn("class: Audio Module Class\tAalto 2 Modded\t"
+                      "415471CE630F589C87539F20E3A6A768\tMadrona Labs\t2.0.3", modded)
+        self.assertNotIn("\tAalto 2\t", modded)
+        pristine = info(bundles.pristine_bundle())
+        self.assertIn("class: Audio Module Class\tAalto 2\t"
+                      "31DA39A2DC6352FF8E537D20DBE46618\tMadrona Labs\t2.0.3", pristine)
+
+    def test_modded_info_plist_has_the_modded_name_and_the_vendor_executable(self):
+        bundle = self.modded()
+        with (bundle / bundles.INFO_PLIST).open("rb") as stream:
+            info = plistlib.load(stream)
+        self.assertEqual(info["CFBundleName"], "Aalto 2 Modded")
+        self.assertEqual(info["CFBundleExecutable"], "Aalto 2")
+        self.assertEqual(info["CFBundleIdentifier"], "com.madronalabs.aalto2.modded")
+        self.assertEqual(info["CFBundleShortVersionString"], "2.0.3")
+        with (bundles.pristine_bundle() / bundles.INFO_PLIST).open("rb") as stream:
+            vendor = plistlib.load(stream)
+        self.assertEqual(vendor["CFBundleName"], "Aalto 2")
+        self.assertEqual(vendor["CFBundleIdentifier"], "com.madronalabs.aalto2")
+
     def test_classify_refuses_to_name_anything_else(self):
         with tempfile.TemporaryDirectory() as scratch:
             scratch = Path(scratch)
@@ -236,7 +306,7 @@ class ModdedBundleFreshnessTests(unittest.TestCase):
         self._scratch = tempfile.TemporaryDirectory()
         self.addCleanup(self._scratch.cleanup)
         scratch = Path(self._scratch.name)
-        self.out = scratch / "build" / "modded" / bundles.PRISTINE_BUNDLE.name
+        self.out = scratch / "build" / "modded" / bundles.MODDED_BUNDLE.name
         self.extra_source = scratch / "patcher_recipe.py"
         self.extra_source.write_text("# patcher recipe, version one\n")
         saved = {
@@ -296,6 +366,19 @@ class ModdedBundleFreshnessTests(unittest.TestCase):
         rebuilt = bundles.modded_bundle()
 
         self.assertEqual(rebuilt, bundle)
+        self.assertEqual(patch_bundle.classify(bundle), patch_bundle.MODDED)
+        self.assertTrue(bundles._modded_bundle_is_current(bundle))
+
+    def test_a_changed_info_plist_is_rebuilt(self):
+        bundle = bundles.modded_bundle()
+        info_plist = bundle / bundles.INFO_PLIST
+        original = info_plist.read_bytes()
+        info_plist.write_bytes(b"damaged plist\n")
+
+        rebuilt = bundles.modded_bundle()
+
+        self.assertEqual(rebuilt, bundle)
+        self.assertEqual(info_plist.read_bytes(), original)
         self.assertEqual(patch_bundle.classify(bundle), patch_bundle.MODDED)
         self.assertTrue(bundles._modded_bundle_is_current(bundle))
 

@@ -34,9 +34,9 @@ def pristine() -> Path:
 
 
 def modded() -> Path:
-    """`build/modded/Aalto 2.vst3`, rebuilt whenever its content stamp no longer matches
-    the current dylib, vendor executable, patcher sources or the bundle's recorded output
-    bytes; file timestamps are not consulted."""
+    """`build/modded/Aalto 2 Modded.vst3`, rebuilt whenever its content stamp no longer
+    matches the current dylib, vendor executable, patcher sources or the bundle's recorded
+    output bytes; file timestamps are not consulted."""
     from tools import bundles
     return bundles.modded_bundle()
 

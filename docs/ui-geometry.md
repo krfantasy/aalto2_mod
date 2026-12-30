@@ -12,7 +12,7 @@ To read it again, on build 2.0.3 arm64 with the modded bundle:
 ```sh
 python3 tools/bundles.py
 AALTO2MOD_UI_PROBE=1 arch -arm64 build/bin/Release/editorhost.app/Contents/MacOS/editorhost \
-    "$PWD/build/modded/Aalto 2.vst3"   # stays in the foreground: stop it when done
+    "$PWD/build/modded/Aalto 2 Modded.vst3"   # stays in the foreground: stop it when done
 grep -E '^(osc-ui|toggle)' /tmp/aalto2mod.log
 ```
 

@@ -120,6 +120,7 @@ class ScriptTests(unittest.TestCase):
         self.backup = self.backup_dir / BACKUP
         self.backup_new = self.backup_dir / BACKUP_NEW
         self.old = self.folder / (BUNDLE + ".aalto2mod-old")
+        self.modded_target = self.folder / "Aalto 2 Modded.vst3"
         self.bin = self.root / "bin"
         self.bin.mkdir()
         for name, text in (("fail", SUDO_FAIL), ("run", SUDO_RUN)):
@@ -163,6 +164,20 @@ class ScriptTests(unittest.TestCase):
     def put_unknown(self) -> None:
         """A bundle that is neither the vendor's build nor a modded one."""
         flipped_byte_copy(bundles.pristine_bundle(), self.target)
+
+    def put_user_target(self, what: str) -> None:
+        """A copy of the pristine bundle ("vendor") or the modded one ("modded") at
+        the name tools/install.sh installs under."""
+        source = {"vendor": bundles.pristine_bundle(), "modded": bundles.modded_bundle()}[what]
+        shutil.copytree(source, self.modded_target, symlinks=True)
+
+    def put_user_target_unknown(self) -> None:
+        """A bundle that is neither the vendor's build nor a modded one, at the name
+        tools/install.sh installs under."""
+        flipped_byte_copy(bundles.pristine_bundle(), self.modded_target)
+
+    def install_user(self):
+        return self.run_script("install.sh")
 
     def put_backup_leftover(self) -> Path:
         """What an install that stopped while it copied the backup leaves behind: an
@@ -296,6 +311,109 @@ class ScriptTests(unittest.TestCase):
         self.assertFalse(self.backup.exists())
         self.assertIn("no backup is made", run.output)
         self.assertEqual(self.names(self.folder), [BUNDLE])
+
+    # ---- tools/install.sh: the user's own plugin folder ----------------------------
+
+    def test_install_sh_puts_the_modded_bundle_beside_the_vendor_bundle_in_the_user_folder(self):
+        self.folder.mkdir()
+        self.put("vendor")
+        vendor_before = self.tree(self.target)
+        run = self.install_user()
+        self.assertEqual(run.returncode, 0, run.output)
+        self.assertEqual(self.names(self.folder), sorted([BUNDLE, "Aalto 2 Modded.vst3"]))
+        self.assertEqual(patch_bundle.classify(self.modded_target), patch_bundle.MODDED)
+        self.assertEqual((self.modded_target / EXECUTABLE).read_bytes(),
+                         (bundles.modded_bundle() / EXECUTABLE).read_bytes())
+        self.assertEqual((self.modded_target / MACOS / bundles.DYLIB_NAME).read_bytes(),
+                         bundles.DYLIB.read_bytes())
+        self.assertEqual(self.tree(self.target), vendor_before,
+                         "the vendor's bundle in the user folder was changed")
+        digest = sha256(self.modded_target / EXECUTABLE)
+        self.assertIn(digest, run.stdout)
+        self.assertIn(str(self.modded_target), run.stdout)
+        self.assertIn("rm -rf", run.stdout)
+        self.assertFalse((self.folder / "Aalto 2 Modded.vst3.aalto2mod-new").exists())
+        self.assertFalse((self.folder / "Aalto 2 Modded.vst3.aalto2mod-old").exists())
+        self.assertEqual(self.sudo_calls(), [])
+        self.assertFalse(self.backup_dir.exists(), "a backup was made for a user-folder install")
+
+    def test_install_sh_creates_the_user_plugin_folder_when_it_is_missing(self):
+        self.assertFalse(self.folder.exists())
+        run = self.install_user()
+        self.assertEqual(run.returncode, 0, run.output)
+        self.assertTrue(self.folder.is_dir())
+        self.assertEqual(self.names(self.folder), ["Aalto 2 Modded.vst3"])
+        self.assertEqual(patch_bundle.classify(self.modded_target), patch_bundle.MODDED)
+        self.assertEqual((self.modded_target / EXECUTABLE).read_bytes(),
+                         (bundles.modded_bundle() / EXECUTABLE).read_bytes())
+        self.assertEqual(self.sudo_calls(), [])
+        self.assertFalse(self.backup_dir.exists())
+
+    def test_install_sh_replaces_an_older_modded_copy(self):
+        self.folder.mkdir()
+        self.put_user_target("modded")
+        marker = self.modded_target / "Contents" / "from an older install"
+        marker.write_bytes(b"an old copy")
+        damaged = self.modded_target / MACOS / bundles.DYLIB_NAME
+        damaged.write_bytes(b"an older dylib")
+        run = self.install_user()
+        self.assertEqual(run.returncode, 0, run.output)
+        self.assertFalse(marker.exists(), "the older modded copy was left in place")
+        self.assertEqual(self.names(self.folder), ["Aalto 2 Modded.vst3"])
+        self.assertEqual(damaged.read_bytes(), bundles.DYLIB.read_bytes())
+        self.assertEqual(patch_bundle.classify(self.modded_target), patch_bundle.MODDED)
+        self.assertEqual(self.sudo_calls(), [])
+
+    def test_install_sh_refuses_anything_else_at_the_modded_name(self):
+        self.folder.mkdir()
+        self.put_user_target_unknown()
+        before = self.tree(self.folder)
+        run = self.install_user()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn(str(self.modded_target), run.output)
+        self.assertIn("Nothing was changed", run.output)
+        self.assertEqual(self.tree(self.folder), before)
+        self.assertEqual(self.sudo_calls(), [])
+
+    def test_install_sh_refuses_over_a_leftover_from_a_stopped_run(self):
+        self.folder.mkdir()
+        leftover = self.folder / "Aalto 2 Modded.vst3.aalto2mod-new"
+        leftover.mkdir()
+        (leftover / "part of a copy").write_bytes(b"\0" * 128)
+        before = self.tree(self.folder)
+        run = self.install_user()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("former run", run.output)
+        self.assertIn(str(leftover), run.output)
+        self.assertEqual(self.tree(self.folder), before)
+        self.assertEqual(self.sudo_calls(), [])
+
+    def test_install_sh_refuses_when_the_dylib_inside_build_modded_is_not_the_built_one(self):
+        self.folder.mkdir()
+        self.stand_in("cmp", CMP_DYLIB_DIFFERS)
+        run = self.install_user()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("is not the one that was built", run.output)
+        self.assertEqual(self.names(self.folder), [])
+        self.assertFalse(self.modded_target.exists())
+        self.assertEqual(self.sudo_calls(), [])
+
+    def test_install_sh_defaults_to_the_home_plugin_folder(self):
+        home = self.root / "home"
+        env = {key: value for key, value in os.environ.items() if not key.startswith("AALTO2MOD_")}
+        env["HOME"] = str(home)
+        env["PATH"] = os.pathsep.join([str(self.root / "sudo-fail"),
+                                        env.get("PATH", os.defpath)])
+        run = subprocess.run([str(ROOT / "tools" / "install.sh")], env=env,
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             timeout=600)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        target = home / "Library" / "Audio" / "Plug-Ins" / "VST3" / "Aalto 2 Modded.vst3"
+        self.assertEqual(patch_bundle.classify(target), patch_bundle.MODDED)
+        self.assertEqual((target / EXECUTABLE).read_bytes(),
+                         (bundles.modded_bundle() / EXECUTABLE).read_bytes())
+        self.assertIn(str(target), run.stdout)
+        self.assertEqual(self.sudo_calls(), [])
 
     def test_install_does_not_start_over_what_a_former_run_left_behind(self):
         self.put("vendor")

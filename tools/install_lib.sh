@@ -1,4 +1,5 @@
-# Shared by tools/install_mod.sh and tools/restore_original.sh. Sourced, never run.
+# Shared by tools/install.sh, tools/install_mod.sh and tools/restore_original.sh. Sourced,
+# never run.
 #
 # Both scripts exchange the Aalto 2 bundle of one folder for another bundle, and the
 # folder holds a bundle at every moment apart from the instant between the two renames.
@@ -361,8 +362,8 @@ Remove it with:  sudo rm -rf "%s"\n' "$OLD" "$OLD" >&2
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || die "The repository was not found above $0."
 
-[ "$(id -u)" -ne 0 ] || die "Do not start this with sudo. Run it as yourself: it asks for your
-password by itself, where it needs it. Nothing was changed."
+[ "$(id -u)" -ne 0 ] || die "Do not start this with sudo. Run it as yourself: where it needs
+your password it asks for it by itself. Nothing was changed."
 command -v python3 >/dev/null 2>&1 || die "python3 was not found on the PATH. tools/build.sh needs
 it as well, so the mod was not built from this repository yet. Nothing was changed."
 

@@ -41,5 +41,6 @@ python3 tools/bundles.py
 build_editor_host
 
 echo
-echo "Built and tested. The modded bundle is build/modded/Aalto 2.vst3."
-echo "To install it: tools/install_mod.sh"
+echo "Built and tested. The modded bundle is build/modded/Aalto 2 Modded.vst3."
+echo "To install it in place of the vendor's bundle: tools/install_mod.sh"
+echo "To install it beside it in ~/Library/Audio/Plug-Ins/VST3: tools/install.sh"
