@@ -351,9 +351,4 @@ holds for no other build.
   future. `touch` it and run again.
 
 ## License
-No public-domain dedication or express licence grant is made.
-[THE-LICENSE.txt](THE-LICENSE.txt) is the author's disclaimer of copyright and IP
-responsibility: it states that the author does not care how the materials are used. It
-is not a public-domain dedication or a licence grant. Aalto 2 itself is Madrona Labs'
-proprietary software and is not distributed by this repository; this project only
-patches a copy its owner has licensed.
+It's Public domain, see [THE-LICENSE.txt](THE-LICENSE.txt).
