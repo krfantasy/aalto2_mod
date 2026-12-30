@@ -88,6 +88,16 @@ struct OscState {
     // tmMeterValid says whether a pair is waiting.
     float tmMeterMin, tmMeterMax;
     bool tmMeterValid;
+    // The AM route's meter: the least and the greatest magnitude of the carrier's
+    // amplitude factor |(1 - r) + r * mod| the route applied over one oscillator
+    // invocation, clamped to 0…1, both of its core calls counted, from the first core
+    // call in which the route ran until the carrier-out meter hook in processBlock
+    // consumed the pair. A sample the route leaves dry counts as factor 1. The
+    // publisher scales the pair by the carrier-out level it finds for the block; the
+    // pair in the entry is the factor alone. amMeterValid says whether a pair is
+    // waiting. The voice hook clears it at the start of every invocation.
+    float amMeterMin, amMeterMax;
+    bool amMeterValid;
     // The mod index row of the block the oscillator is being called with, as
     // processVoice laid it out: 64 host samples in real units, the knob and whatever is
     // patched into it. The voice hook copies it there at the start of every invocation.
@@ -396,8 +406,10 @@ const float* gatedInput(OscState& st, const float* rows);
 // the plugin's block itself and before the FM gate hands over a gated copy of it:
 // gated, that copy carries the index row at zero, and with FM off the routes are to
 // follow the row all the same. Both routes are put back at the first core call of an
-// invocation, their vactrols not yet stepped for it. A null `rows` leaves the entry an
-// empty row: nothing to modulate. Nothing else of the entry is modified.
+// invocation, their vactrols not yet stepped for it, and the AM meter a previous
+// invocation may have left is cleared: a new invocation measures its own pair. A null
+// `rows` leaves the entry an empty row: nothing to modulate. Nothing else of the entry
+// is modified.
 // No allocation, no lock, no log, no throw.
 void keepIndexRow(OscState& st, const float* rows);
 
@@ -442,7 +454,9 @@ inline const float* onVoiceOscillator(const void* osc, const void* synth, const 
 // route crossfades the
 // carrier in place toward the carrier times the modulator, as deep as its vactrol's
 // run over the index row says (applyAm in dsp.cpp); with the toggle off, the default,
-// and the vactrol still at zero, nothing is written. Called from
+// and the vactrol still at zero, nothing is written. When the route runs, the same
+// call folds the least and greatest magnitude of its amplitude factor over the block
+// into the entry's AM meter (foldAmMeter). Called from
 // aalto2mod_stub_after_core, on the audio thread.
 void afterCore(
     float* carrier, const float* in7, const float* mod, const void* frameSp, const void* osc,
@@ -489,6 +503,27 @@ void timbreMod(float* timbreArg, const float* mod, const void* osc, const ml::Ap
 // lock, no log, no throw.
 void timbreMeter(const void* osc, void* voiceX19);
 
+// The AM-meter hook body. Called from aalto2mod_stub_am_meter in AaltoSynth::processBlock,
+// in the publisher's pass over the plugin's table, for every entry whose meter has one
+// voice: at 0x2017c, after the publisher has computed that entry's pair from its smoothed
+// parameter signal and before it checks the editor byte. `synth` is x19, the synthesizer;
+// `index` is x27, the table entry's index; `pair` points at the two floats the publisher
+// is about to check, least then greatest (sp + 0x5c0).
+//
+// The carrier's output level, osc/carrier_out, is entry 68 and draws one voice: its meter
+// is not read from a voice's meter rows, but from the smoothed parameter signal of the
+// block. The AM route multiplies the carrier inside the oscillator, after the core, so
+// the stock pair does not show it. For entry 68 this hook gathers the AM meter pair each
+// of the synthesizer's eight oscillators produced in this block — consuming it, valid
+// or not, so no pair lingers into the next block — and, when at least one voice measured
+// one, replaces the pair by the carrier-out level times the amplitude range the AM route
+// left the carrier at. The result is the least and greatest carrier amplitude over the
+// block, scaled by the amplitude dial's own level: the dial's trail follows the AM
+// route, per block, across every active voice. With no AM meter pair waiting the stock
+// pair stands untouched; the helper returns at once for every other table entry.
+// No allocation, no lock, no log, no throw.
+void amMeter(const void* synth, int index, float* pair);
+
 // ---- How the hook stubs use this --------------------------------------------------------------
 
 // No stub uses an assembly fast path. Each one saves the registers that are live at
@@ -497,6 +532,9 @@ void timbreMeter(const void* osc, void* voiceX19);
 // pin the entry with lookupPinnedState, and the timbre-meter hook releases the lease.
 // A stub that needs the oscillator passes it itself: x19 + 0x160 at the voice site and
 // at the timbre-meter site, x22 at the after-core site, x21 at the core-timbre site.
-// The FM gate has no site of its own: it rides on the voice hook (gatedInput).
+// The AM-meter stub, in processBlock's publisher, is given the synthesizer (x19), the
+// table entry index (x27) and the pair's address in the frame; it pins each of the
+// synthesizer's oscillators in turn to read and consume its AM meter. The FM gate has no
+// site of its own: it rides on the voice hook (gatedInput).
 
 } // namespace aalto2mod

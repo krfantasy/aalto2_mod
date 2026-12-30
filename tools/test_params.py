@@ -21,8 +21,9 @@ from tools.harness_cli import compare, modded, params, pristine, render
 
 # The three new parameters and their stock-shaped defaults.
 NEW_PARAMS = {"osc/fm": 1.0, "osc/am": 0.0, "osc/timbre_mod": 0.0}
-# The seven hooks, by the name each one logs when it is installed.
-HOOKS = ("params", "voice", "after-core", "timbre", "timbre-meter", "osc-ui", "move-list")
+# The eight hooks, by the name each one logs when it is installed.
+HOOKS = ("params", "voice", "after-core", "timbre", "timbre-meter", "am-meter", "osc-ui",
+         "move-list")
 # A patch away from the default on five knobs: three of the oscillator, and two of an
 # envelope. With the toggles at their defaults the mod must leave it as it finds it.
 MOVED_KNOBS = ("--norm", "osc/timbre=0.7", "--norm", "osc/noise=0.3", "--norm", "osc/waveshape=0.1",
@@ -79,15 +80,17 @@ class ParamsTests(unittest.TestCase):
         self.assertAlmostEqual(by_title["osc/am"]["normalized"], 1.0, places=6)
 
     def render_modded_proving_the_hooks(self, name: str, *flags: str) -> Path:
-        """A modded render with the mod's log on, and the proof that all seven hooks were
+        """A modded render with the mod's log on, and the proof that all eight hooks were
         live during it.
 
         Without the log a skipped hook ("skip voice", "skip after-core", "skip timbre",
-        "skip timbre-meter", "skip osc-ui", "skip move-list": a word mismatch or a
+        "skip timbre-meter", "skip am-meter", "skip osc-ui", "skip move-list": a word
+        mismatch or a
         protection failure) would fail nothing, because an unpatched plugin renders
         bit-identical too. The osc-ui and move-list hooks are only installed here: no
         editor is opened, so the view that both hook is never built. The timbre-meter
-        hook runs in every block, with nothing to store while no editor asks for meters.
+        and am-meter hooks run in every block, with nothing to store while no editor asks
+        for meters.
         """
         log = self.tmp(f"{Path(name).stem}.log")
         wav = render(modded(), self.tmp(name), *flags, env={"AALTO2MOD_LOG": str(log)})

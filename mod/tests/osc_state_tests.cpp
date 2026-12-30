@@ -98,7 +98,8 @@ TEST(refreshOscState_reads_the_four_paths_from_the_store)
     const void* const synth = synthBytes;
     const void* const osc = synthBytes + aalto2mod::b203::kSynthParamStore + 8;
     aalto2mod::OscState st{osc, 0,   -1.f, -1.f,  -1.f, -1.f, {}, {},
-                           0.f, 0.f, 0.f,  false, {},   {}, 0,  false};
+                           0.f, 0.f, 0.f,  false, 0.f, 0.f, false, {},   {},
+                           0,   false};
 
     aalto2mod::refreshOscState(api, st, synth);
 
@@ -181,7 +182,8 @@ bool isReset(const OscState& entry)
           isConstructed(entry.amRoute.vactrol) && isConstructed(entry.tmRoute.vactrol) &&
           isFresh(entry.amRoute) && isFresh(entry.tmRoute) &&
           entry.vactrolOneOverRate == 0.f && entry.tmMeterMin == 0.f && entry.tmMeterMax == 0.f &&
-          !entry.tmMeterValid)) {
+          !entry.tmMeterValid && entry.amMeterMin == 0.f && entry.amMeterMax == 0.f &&
+          !entry.amMeterValid)) {
         return false;
     }
     return std::all_of(
@@ -216,6 +218,9 @@ void writeValues(OscState& entry)
     entry.tmMeterMin = 5.f;
     entry.tmMeterMax = 6.f;
     entry.tmMeterValid = true;
+    entry.amMeterMin = 0.25f;
+    entry.amMeterMax = 0.75f;
+    entry.amMeterValid = true;
     for (size_t i = 0; i < aalto2mod::kOscInputRowFloats; ++i) {
         entry.indexRow[i] = static_cast<float>(i + 1) * 0.125f;
     }
@@ -226,7 +231,8 @@ bool keepsValues(const OscState& entry)
 {
     if (!(entry.fm == 1.f && entry.am == 2.f && entry.timbreMod == 3.f && entry.index == 4.f &&
           entry.vactrolOneOverRate == 1.75f && entry.tmMeterMin == 5.f && entry.tmMeterMax == 6.f &&
-          entry.tmMeterValid && entry.amRoute.call == 1 && entry.amRoute.stepped &&
+          entry.tmMeterValid && entry.amMeterMin == 0.25f && entry.amMeterMax == 0.75f &&
+          entry.amMeterValid && entry.amRoute.call == 1 && entry.amRoute.stepped &&
           entry.tmRoute.call == 1 && entry.tmRoute.stepped)) {
         return false;
     }
@@ -689,9 +695,9 @@ const int kOsc = 0; // an address for the entry's owner; the gate never looks at
 // Its vactrols are zero, tuned for nothing: the gate never looks at them.
 aalto2mod::OscState stateWithFm(float fm)
 {
-    return aalto2mod::OscState{&kOsc, 0, fm,  1.f,        1.f,        aalto2mod::kIndexFullScale,
-                               {},    {}, 0.f, 0.f,        0.f,        false,
-                               {},    {}, 0,    false};
+    return aalto2mod::OscState{&kOsc, 0, fm,  1.f, 1.f, aalto2mod::kIndexFullScale,
+                               {},    {}, 0.f, 0.f, 0.f, false, 0.f, 0.f,
+                               false, {}, {}, 0,   false};
 }
 
 constexpr float kZeros[kFloatsPerRow] = {}; // +0.0, bit for bit
@@ -727,8 +733,8 @@ TEST(fmGateCloses_only_when_fm_is_off)
             for (float index : {0.f, 5.5f, aalto2mod::kIndexFullScale}) {
                 const auto state = [&](float fm) {
                     return aalto2mod::OscState{&kOsc, 0, fm,  am,    timbreMod, index, {}, {},
-                                               0.f,   0.f, 0.f, false, {},        {},
-                                               0,     false};
+                                               0.f,   0.f, 0.f, false, 0.f, 0.f, false,
+                                               {},    {},  0,   false};
                 };
                 CHECK(aalto2mod::fmGateCloses(state(0.f)));
                 CHECK(aalto2mod::fmGateCloses(state(0.49f)));
@@ -996,12 +1002,20 @@ TEST(keepIndexRow_keeps_the_patched_row_and_starts_the_routes_over)
     st.tmRoute.call = 1;
     st.amRoute.stepped = true;
     st.tmRoute.stepped = true;
+    st.amMeterMin = 0.1f;
+    st.amMeterMax = 0.9f;
+    st.amMeterValid = true;
     aalto2mod::keepIndexRow(st, rows);
     CHECK(keepsIndexRow(st, rows + kIndexRow * kFloatsPerRow));
     CHECK_EQ(st.amRoute.call, 0);
     CHECK_EQ(st.tmRoute.call, 0);
     CHECK(!st.amRoute.stepped);
     CHECK(!st.tmRoute.stepped);
+    // The AM meter of the invocation before is cleared; the pair itself is left as it
+    // was, waiting only to be overwritten by the new invocation's fold.
+    CHECK(!st.amMeterValid);
+    CHECK_EQ(st.amMeterMin, 0.1f);
+    CHECK_EQ(st.amMeterMax, 0.9f);
     // Nothing else of the entry was touched, and the plugin's block is its own.
     CHECK_EQ(st.osc, osc);
     CHECK_EQ(st.index, 0.f);
@@ -2393,4 +2407,311 @@ TEST(timbreMeter_releases_the_voice_hooks_invocation_lease)
     CHECK(!st->voiceLease);
     static unsigned char noEntry[16] = {};
     aalto2mod::timbreMeter(noEntry, x19Of(voice));
+}
+
+// ---- The AM meter ----------------------------------------------------------------------------
+
+namespace {
+
+// The magnitude of the carrier amplitude factor the AM route leaves at one core sample:
+// a sample the route leaves dry counts as 1, a negative factor at its magnitude, and the
+// result is held to the dial's 0…1 range as afterCore's fold holds it.
+float amMagnitude(float r, float mod)
+{
+    if (!(r > 0.f)) {
+        return 1.f;
+    }
+    const float gain = std::fabs((1.f - r) + r * mod);
+    if (!(gain > 0.f)) {
+        return 0.f;
+    }
+    return gain > 1.f ? 1.f : gain;
+}
+
+// Where the AM-meter hook reads and writes in AaltoSynth::processBlock, from the
+// plugin's own instructions and not from the mod's constants:
+// - the carrier-out entry is 68 of the table at 0x458650;
+// - the pair of a one-voice entry is taken from the first and last sample of its
+//   64-float signal block at synth + 0x49e40 + 0x100 * index, and stored at sp + 0x5c0
+//   (`str s2, [sp, #0x5c0]` at 0x20174) before the editor check at 0x2017c;
+// - the hook's site word is `ldrb w8, [x19, #0x1fc]` and the cmp that follows is at
+//   0x20180;
+// - every synth has eight voice slots, kVoiceStride apart, each oscillator at +0x4b0.
+constexpr uint32_t kStockAmMeterSite = 0x2017c;
+constexpr uint32_t kStockAmMeterWord = 0x3947f268u;
+constexpr uint32_t kStockAmMeterReturn = 0x20180;
+constexpr uint32_t kStockCarrierOutIndex = 68;
+constexpr uint32_t kStockParamSignalBase = 0x49e40;
+constexpr uint32_t kStockPublisherPairOffset = 0x5c0;
+constexpr uint32_t kStockVoiceCount = 8;
+
+// A synthesizer's worth of bytes for the AM-meter test: from its start to the end of the
+// last voice's oscillator slot. AaltoSynth is only an address here; nothing in amMeter
+// reads the bytes as fields. The eight oscillator addresses are the ones amMeter computes
+// from the synth pointer.
+constexpr size_t kSynthBytes = (kStockVoiceCount - 1) * aalto2mod::b203::kVoiceStride +
+                               aalto2mod::b203::kVoiceOscillatorOffset + 16;
+
+unsigned char* voiceOsc(unsigned char* synth, uint32_t v)
+{
+    return synth + static_cast<size_t>(v) * aalto2mod::b203::kVoiceStride +
+           aalto2mod::b203::kVoiceOscillatorOffset;
+}
+
+} // namespace
+
+TEST(the_am_meter_lies_where_the_plugin_publishes_the_carrier_out_pair)
+{
+    namespace b = aalto2mod::b203;
+    CHECK_EQ(b::kSiteAmMeter, kStockAmMeterSite);
+    CHECK_EQ(b::kWordAmMeter, kStockAmMeterWord);
+    CHECK_EQ(b::kReturnAmMeter, kStockAmMeterReturn);
+    CHECK_EQ(b::kReturnAmMeter, b::kSiteAmMeter + 4);
+    CHECK_EQ(b::kMeterIndexCarrierOut, kStockCarrierOutIndex);
+    CHECK_EQ(b::kSynthParamSignalBase, kStockParamSignalBase);
+    CHECK_EQ(b::kPublisherPairStackOffset, kStockPublisherPairOffset);
+    CHECK_EQ(b::kVoiceCount, kStockVoiceCount);
+}
+
+// The AM route measures itself as it runs: each core call folds the magnitude of its
+// amplitude factor over the block into the entry's AM meter, and the pair covers the
+// whole invocation. The entry is claimed here first, as the voice hook claims it.
+TEST(afterCore_measures_the_AM_routes_amplitude_range)
+{
+    static unsigned char oscStorage[16] = {}; // an address no test before used
+    const void* const osc = oscStorage;
+    aalto2mod::OscState& st = claimedAndTuned(osc);
+    CHECK(!st.amMeterValid);
+
+    alignas(16) float carrier[kFloatsPerRow];
+    alignas(16) float mod[kFloatsPerRow];
+    for (size_t i = 0; i < kFloatsPerRow; ++i) {
+        mod[i] = -0.9f + 1.8f * static_cast<float>(i) / 63.f;
+    }
+    const auto call = [&](bool first, float toggle, float index) {
+        if (first) {
+            startInvocation(st);
+        }
+        st.am = toggle;
+        st.index = index;
+        setIndexRow(st, index);
+        for (size_t i = 0; i < kFloatsPerRow; ++i) {
+            carrier[i] = 1.f;
+        }
+        aalto2mod::afterCore(carrier, nullptr, mod, nullptr, osc, api());
+    };
+
+    // ---- The route off, and on with the knob at zero: nothing to measure -------------------
+    call(true, 0.f, kFull);
+    CHECK(!st.amMeterValid);
+    call(true, 1.f, 0.f);
+    CHECK(!st.amMeterValid);
+
+    // ---- On at full depth: both core calls of one invocation are folded --------------------
+    call(true, 1.f, kFull);
+    call(false, 1.f, kFull);
+    CHECK(st.amRoute.stepped);
+    CHECK(st.amRoute.vactrol.y > 0.99f && st.amRoute.vactrol.y <= 1.f);
+    float least = 1.f;
+    float greatest = 0.f;
+    for (int coreCall = 0; coreCall < 2; ++coreCall) {
+        for (size_t i = 0; i < kFloatsPerRow; ++i) {
+            const float r = st.amRoute.block.samples[
+                coreCall * kHalfRow + i / aalto2mod::kCoreCallsPerVoiceBlock];
+            const float magnitude = amMagnitude(r, mod[i]);
+            if (magnitude < least) {
+                least = magnitude;
+            }
+            if (magnitude > greatest) {
+                greatest = magnitude;
+            }
+        }
+    }
+    CHECK(st.amMeterValid);
+    CHECK_EQ(st.amMeterMin, least);
+    CHECK_EQ(st.amMeterMax, greatest);
+    // The modulator runs from -0.9 to +0.9: at full depth the factor is the modulator,
+    // so the amplitude range spans most of 0 to 0.9, its negative side counted by magnitude.
+    CHECK(least >= 0.f && least < 0.2f);
+    CHECK(greatest > 0.5f && greatest <= 1.f);
+
+    // ---- A later invocation measures afresh once the publisher has spent the pair -------
+    st.amMeterValid = false; // what amMeter does with a pair in the next test
+    call(true, 1.f, kFull / 2.f);
+    call(false, 1.f, kFull / 2.f);
+    CHECK(st.amMeterValid);
+    float halfLeast = 1.f;
+    float halfGreatest = 0.f;
+    for (int coreCall = 0; coreCall < 2; ++coreCall) {
+        for (size_t i = 0; i < kFloatsPerRow; ++i) {
+            const float r = st.amRoute.block.samples[
+                coreCall * kHalfRow + i / aalto2mod::kCoreCallsPerVoiceBlock];
+            const float magnitude = amMagnitude(r, mod[i]);
+            if (magnitude < halfLeast) {
+                halfLeast = magnitude;
+            }
+            if (magnitude > halfGreatest) {
+                halfGreatest = magnitude;
+            }
+        }
+    }
+    CHECK_EQ(st.amMeterMin, halfLeast);
+    CHECK_EQ(st.amMeterMax, halfGreatest);
+}
+
+TEST(afterCore_measures_the_AM_route_on_while_it_releases)
+{
+    static unsigned char oscStorage[16] = {}; // an address no test before used
+    const void* const osc = oscStorage;
+    aalto2mod::OscState& st = claimedAndTuned(osc);
+    alignas(16) float carrier[kFloatsPerRow];
+    alignas(16) float mod[kFloatsPerRow];
+    for (size_t i = 0; i < kFloatsPerRow; ++i) {
+        mod[i] = -0.5f + static_cast<float>(i) / 63.f;
+    }
+    const auto call = [&](bool first, float toggle, float index) {
+        if (first) {
+            startInvocation(st);
+        }
+        st.am = toggle;
+        st.index = index;
+        setIndexRow(st, index);
+        for (size_t i = 0; i < kFloatsPerRow; ++i) {
+            carrier[i] = 1.f;
+        }
+        aalto2mod::afterCore(carrier, nullptr, mod, nullptr, osc, api());
+    };
+    const auto expectedRange = [&](float& lo, float& hi) {
+        lo = 1.f;
+        hi = 0.f;
+        for (int coreCall = 0; coreCall < 2; ++coreCall) {
+            for (size_t i = 0; i < kFloatsPerRow; ++i) {
+                const float r = st.amRoute.block.samples[
+                    coreCall * kHalfRow + i / aalto2mod::kCoreCallsPerVoiceBlock];
+                const float magnitude = amMagnitude(r, mod[i]);
+                if (magnitude < lo) {
+                    lo = magnitude;
+                }
+                if (magnitude > hi) {
+                    hi = magnitude;
+                }
+            }
+        }
+    };
+
+    // Settled at full depth: the factor is the modulator, whose magnitude spans 0 to 0.5.
+    for (int n = 0; n < 32; ++n) {
+        call(true, 1.f, kFull);
+        call(false, 1.f, kFull);
+    }
+    st.amMeterValid = false;
+    call(true, 1.f, kFull);
+    call(false, 1.f, kFull);
+    float settledLeast;
+    float settledGreatest;
+    expectedRange(settledLeast, settledGreatest);
+    CHECK(st.amMeterValid);
+    CHECK_EQ(st.amMeterMin, settledLeast);
+    CHECK_EQ(st.amMeterMax, settledGreatest);
+    CHECK(settledLeast < 0.01f);
+    CHECK(settledGreatest > 0.49f);
+
+    // Switched off: the vactrol releases, the route keeps running, and its amplitude
+    // factor moves back toward the dry 1. The meter follows the release; it keeps no
+    // stale extreme from the settled full-depth pair.
+    st.amMeterValid = false;
+    call(true, 0.f, kFull);
+    call(false, 0.f, kFull);
+    float releaseLeast;
+    float releaseGreatest;
+    expectedRange(releaseLeast, releaseGreatest);
+    CHECK(st.amMeterValid);
+    CHECK_EQ(st.amMeterMin, releaseLeast);
+    CHECK_EQ(st.amMeterMax, releaseGreatest);
+    CHECK(releaseLeast > settledLeast);
+    CHECK(releaseGreatest <= 1.f);
+    CHECK(releaseGreatest >= releaseLeast);
+}
+
+TEST(amMeter_replaces_the_carrier_out_pair_with_the_level_times_the_AM_range)
+{
+    alignas(16) static unsigned char synthBytes[kSynthBytes] = {};
+    unsigned char* const synth = synthBytes;
+
+    // Two voices measured AM in this block: voice 0 and voice 7, the last slot. The pair
+    // is the union of their ranges, least with least and greatest with greatest.
+    aalto2mod::OscState& v0 = aalto2mod::stateFor(voiceOsc(synth, 0));
+    aalto2mod::OscState& v7 = aalto2mod::stateFor(voiceOsc(synth, 7));
+    v0.amMeterMin = 0.2f;
+    v0.amMeterMax = 0.8f;
+    v0.amMeterValid = true;
+    v7.amMeterMin = 0.05f;
+    v7.amMeterMax = 0.6f;
+    v7.amMeterValid = true;
+    // Voice 3 has an entry but no AM pair waiting: it changes nothing.
+    aalto2mod::OscState& v3 = aalto2mod::stateFor(voiceOsc(synth, 3));
+    v3.amMeterValid = false;
+
+    // The publisher's stock pair for the carrier-out level over the block, and the pair
+    // of an oscillator of another synth that must not be touched.
+    float pair[2] = {0.25f, 0.75f};
+    alignas(16) static unsigned char otherStorage[16] = {};
+    aalto2mod::OscState& other = aalto2mod::stateFor(otherStorage);
+    other.amMeterMin = 0.9f;
+    other.amMeterMax = 0.95f;
+    other.amMeterValid = true;
+
+    // Every other table entry's pair is the publisher's own and is left alone, consuming
+    // nothing; only entry 68, the carrier's output level, is the AM route's.
+    float otherPair[2] = {0.4f, 0.6f};
+    aalto2mod::amMeter(synth, 38, otherPair);
+    CHECK_EQ(otherPair[0], 0.4f);
+    CHECK_EQ(otherPair[1], 0.6f);
+    CHECK(v0.amMeterValid);
+    CHECK(v7.amMeterValid);
+    CHECK(other.amMeterValid);
+
+    aalto2mod::amMeter(synth, 68, pair);
+    CHECK_EQ(pair[0], 0.25f * 0.05f);
+    CHECK_EQ(pair[1], 0.75f * 0.8f);
+    // The pair of each voice that measured one is spent; nothing lingers into the next
+    // block. Another synth's entry, and this synth's voice with no pair, are untouched.
+    CHECK(!v0.amMeterValid);
+    CHECK(!v7.amMeterValid);
+    CHECK(!v3.amMeterValid);
+    CHECK(other.amMeterValid);
+    CHECK_EQ(other.amMeterMin, 0.9f);
+    CHECK_EQ(other.amMeterMax, 0.95f);
+
+    // With no pair waiting the stock pair stands as the publisher left it.
+    const float stock[2] = {0.3f, 0.7f};
+    pair[0] = stock[0];
+    pair[1] = stock[1];
+    aalto2mod::amMeter(synth, 68, pair);
+    CHECK_EQ(pair[0], stock[0]);
+    CHECK_EQ(pair[1], stock[1]);
+
+    // A single voice, and the level pair the publisher found beyond the dial's range:
+    // the dial's pair is clamped to 0…1, and its ends stay in order.
+    v3.amMeterMin = 0.5f;
+    v3.amMeterMax = 1.f;
+    v3.amMeterValid = true;
+    pair[0] = -0.5f;
+    pair[1] = 2.f;
+    aalto2mod::amMeter(synth, 68, pair);
+    CHECK_EQ(pair[0], 0.f);
+    CHECK_EQ(pair[1], 1.f);
+    CHECK(!v3.amMeterValid);
+    CHECK(other.amMeterValid);
+}
+
+TEST(amMeter_leaves_the_pair_alone_while_the_oscillator_has_no_entry)
+{
+    alignas(16) static unsigned char synthBytes[kSynthBytes] = {};
+    float pair[2] = {0.4f, 0.6f};
+    aalto2mod::amMeter(synthBytes, 68, pair);
+    CHECK_EQ(pair[0], 0.4f);
+    CHECK_EQ(pair[1], 0.6f);
+    CHECK_EQ(aalto2mod::lookupState(voiceOsc(synthBytes, 0)), nullptr);
+    CHECK_EQ(aalto2mod::lookupState(voiceOsc(synthBytes, 7)), nullptr);
 }

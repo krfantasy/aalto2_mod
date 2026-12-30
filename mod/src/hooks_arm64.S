@@ -234,6 +234,50 @@ _aalto2mod_stub_timbre_meter:
     ldr     x16, [x16, _g_aalto2mod_timbre_meter_resume@PAGEOFF]
     br      x16
 
+// The AM-meter hook stub. installHook replaces the word at kSiteAmMeter (0x2017c,
+// `ldrb w8, [x19, #0x1fc]`) with a branch to a cave veneer, and the veneer jumps here.
+// The site is in AaltoSynth::processBlock, in the publisher's pass over the plugin's
+// table: for an entry whose meter draws one voice it has just computed the pair of the
+// entry's smoothed parameter signal into sp + 0x5c0 and sp + 0x5c4, and it is about to
+// read the voice's editor byte before checking it and publishing the pair. No branch
+// leads to 0x2017c or 0x20180: the pair is always stored just before the site and the
+// cmp just after it follows the displaced load.
+//
+// Register state at the site:
+// - x19 is the AaltoSynth*, from the prologue (0x1e4a4), and x27 the index of the table
+//   entry the publisher is on (loaded at 0x1ffc8). Both are callee-saved, so the C call
+//   leaves them alone. x20, x23 and x26, the rest of the publisher's live state, are
+//   callee-saved too.
+// - x30 holds processBlock's return address at the site; it is saved and restored, so
+//   the bl may clobber it, and the push keeps sp 16-byte aligned for the C call.
+// - x0, x1, x2 and x8 are caller-saved and dead at the site: the displaced load writes
+//   w8, and the instructions after the resume point write x0, x1 and x2 before reading
+//   them. No vector register is live, and the next instruction is a cmp that sets the
+//   flags itself.
+//
+// The call's arguments: x0 the synthesizer, w1 the table entry's index, and x2 the
+// address of the pair in the frame. After the push of x30, sp is 16 bytes below the
+// frame the stock code sees, so sp + 0x5d0 is the pair at the original sp + 0x5c0.
+// The C entry consumes the AM meter of each of the synthesizer's voices and, for the
+// carrier's output level (entry 68), replaces the pair with the carrier amplitude range
+// the AM route left; for every other entry it returns at once. Nothing else changes.
+    .align 2
+    .globl _aalto2mod_stub_am_meter
+_aalto2mod_stub_am_meter:
+    // One 16-byte push, so sp stays 16-byte aligned for the C call.
+    str     x30, [sp, #-16]!
+    mov     x0, x19                  // the synthesizer
+    mov     w1, w27                  // the table entry index
+    add     x2, sp, #0x5d0           // the pair at the frame's sp + 0x5c0
+    bl      _aalto2mod_am_meter
+    ldr     x30, [sp], #16
+    // The displaced instruction: the editor byte the publisher checks.
+    ldrb    w8, [x19, #0x1fc]
+    // Resume at kReturnAmMeter (0x20180).
+    adrp    x16, _g_aalto2mod_am_meter_resume@PAGE
+    ldr     x16, [x16, _g_aalto2mod_am_meter_resume@PAGEOFF]
+    br      x16
+
 // The osc-ui hook stub. installHook replaces the word at kSiteOscUi (0x6b7dc,
 // `ldur x8, [x29, #-0xa8]`, the stack-protector load at the single normal exit of
 // AaltoSynthView::makeOscWidgets) with a branch to a cave veneer, and the veneer jumps

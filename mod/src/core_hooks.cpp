@@ -4,17 +4,20 @@
 
 // The hook bodies of the timbre and the AM route: the after-core hook and the
 // core-timbre hook, which work on the buffers of one AaltoOscillator::processCore call,
-// and the timbre-meter hook, which hands the timbre route's modulation display to the
-// plugin. The extern "C" aliases at the end of the file are what the three stubs in
-// hooks_arm64.S call.
+// the timbre-meter hook, which hands the timbre route's modulation display to the
+// plugin, and the AM-meter hook, which hands the AM route's amplitude swing to the
+// carrier's amplitude dial in the publisher. The extern "C" aliases at the end of the
+// file are what the four stubs in hooks_arm64.S call.
 //
-// All three hooks pin their oscillator's entry with lookupPinnedState and never claim
+// All four hooks pin their oscillator's entry with lookupPinnedState and never claim
 // one. The voice hook of the same oscillator invocation claimed or refreshed the entry
 // a moment before, tuned its vactrols for the plugin's sample rate, kept in it the
 // index row of the block as the plugin laid it out, and pinned the entry for the whole
 // invocation (OscState::voiceLease). Each hook takes its own pin for as long as it
 // touches the entry, so reclamation cannot reach it even while a hook runs. The
-// timbre-meter hook is the terminal hook: it releases the invocation's pin.
+// timbre-meter hook is the terminal hook: it releases the invocation's pin. The AM-meter
+// hook runs after the voices, in processBlock's publisher, and pins each oscillator's
+// entry only long enough to read and consume its AM meter pair.
 //
 // An oscillator without an entry makes a hook return at once: nothing is written to its
 // buffer or to its voice. That happens only when the voice hook could not acquire a slot
@@ -89,13 +92,28 @@
 // the pair and the dial draws it, as for every knob. When no pair is waiting, with the
 // route off, the pair the plugin stored stays.
 //
+// The AM-meter hook body. aalto2mod_stub_am_meter calls it in AaltoSynth::processBlock's
+// publisher, at 0x2017c, for every table entry whose meter draws one voice: after the
+// publisher has computed that entry's pair from its smoothed parameter signal into the
+// frame at sp + 0x5c0, and before the editor check and publication. Only the carrier's
+// output level, entry 68, is the AM route's: for it the hook gathers the pair each of
+// the synthesizer's voices folded in afterCore, spends every one, and replaces the stock
+// carrier-out pair with the carrier amplitude range the AM route left: the level the
+// publisher found times the gain magnitude range, clamped to the dial's 0…1. For every
+// other entry it returns without touching anything; with no AM pair waiting the stock
+// pair stays. The dial is the plugin's own: the publisher and Dial::draw take the pair
+// from here.
+//
 // Audio thread: no allocation, no lock, no log, no throw.
+
+#include <cmath>
 
 extern "C" void aalto2mod_after_core(
     float* carrier, const float* in7, const float* mod, const void* frameSp, const void* osc
 );
 extern "C" void aalto2mod_core_timbre(float* timbreArg, const float* mod, const void* osc);
 extern "C" void aalto2mod_timbre_meter(const void* osc, void* voiceX19);
+extern "C" void aalto2mod_am_meter(const void* synth, int index, float* pair);
 
 namespace aalto2mod {
 
@@ -128,6 +146,48 @@ void foldTimbreMeter(OscState& st, const float* timbre)
     st.tmMeterMin = least;
     st.tmMeterMax = greatest;
     st.tmMeterValid = true;
+}
+
+// Folds one core call's AM gain block into the entry's AM meter: the least and the
+// greatest magnitude of the amplitude factor the route applied, 0…1. `r` and `mod[i]`
+// are read as applyAm reads them, so a sample the route leaves dry (r not above 0)
+// counts as the dry amplitude, factor 1, and a sample the route multiplies by a
+// negative factor counts at its magnitude. A factor that is not a number is measured as
+// 0, and one above 1 is held at 1, so the pair stays finite and inside the dial's range.
+void foldAmMeter(OscState& st, const float* mod, const float* stepped)
+{
+    float least = 1.f;
+    float greatest = 0.f;
+    for (int i = 0; i < kCoreBlockSamples; ++i) {
+        const float r = stepped[i / kCoreCallsPerVoiceBlock];
+        float gain = 1.f;
+        if (r > 0.f) {
+            gain = std::fabs((1.f - r) + r * mod[i]);
+            if (!(gain > 0.f)) {
+                gain = 0.f; // zero, or not a number
+            }
+            else if (gain > 1.f) {
+                gain = 1.f;
+            }
+        }
+        if (gain < least) {
+            least = gain;
+        }
+        if (gain > greatest) {
+            greatest = gain;
+        }
+    }
+    if (st.amMeterValid) {
+        if (st.amMeterMin < least) {
+            least = st.amMeterMin;
+        }
+        if (st.amMeterMax > greatest) {
+            greatest = st.amMeterMax;
+        }
+    }
+    st.amMeterMin = least;
+    st.amMeterMax = greatest;
+    st.amMeterValid = true;
 }
 
 // Whether a route runs in a core call: while its toggle is on with something in this
@@ -191,6 +251,9 @@ void afterCore(
 
     if (const float* stepped = nextRouteHalf(st.amRoute, st.am >= 0.5f, st.indexRow, api)) {
         applyAm(carrier, mod, stepped);
+        // What the route left the carrier's amplitude at, folded for the carrier-out
+        // dial's meter.
+        foldAmMeter(st, mod, stepped);
     }
 }
 
@@ -241,6 +304,90 @@ void timbreMeter(const void* osc, void* voiceX19)
     *reinterpret_cast<float*>(x19 + b203::kVoiceMeterTimbreGreatestFromX19) = st.tmMeterMax;
 }
 
+void amMeter(const void* synth, int index, float* pair)
+{
+    if (index != static_cast<int>(b203::kMeterIndexCarrierOut)) {
+        return;
+    }
+    const auto* const bytes = static_cast<const unsigned char*>(synth);
+    bool measured = false;
+    float gainMin = 0.f;
+    float gainMax = 0.f;
+    for (uint32_t v = 0; v < b203::kVoiceCount; ++v) {
+        const void* const osc = bytes + static_cast<size_t>(v) * b203::kVoiceStride +
+                                b203::kVoiceOscillatorOffset;
+        StatePin pin = lookupPinnedState(osc);
+        if (!pin) {
+            continue;
+        }
+        OscState& st = *pin;
+        if (!st.amMeterValid) {
+            continue;
+        }
+        // A voice's pair belongs to this block alone: spend it now, whether or not the
+        // editor is open and whether or not another voice measured one too.
+        const float least = st.amMeterMin;
+        const float greatest = st.amMeterMax;
+        st.amMeterValid = false;
+        if (!measured) {
+            gainMin = least;
+            gainMax = greatest;
+            measured = true;
+        }
+        else {
+            if (least < gainMin) {
+                gainMin = least;
+            }
+            if (greatest > gainMax) {
+                gainMax = greatest;
+            }
+        }
+    }
+    if (!measured) {
+        return;
+    }
+    // The publisher's own pair is the carrier-out level over the block, from its
+    // smoothed parameter signal. The carrier's amplitude is that level times the AM
+    // factor, so the dial's pair is the product: least with least, greatest with
+    // greatest. Both are clamped to the dial's 0…1 range.
+    float levelLeast = pair[0];
+    float levelGreatest = pair[1];
+    if (!(levelLeast >= 0.f)) {
+        levelLeast = 0.f;
+    }
+    else if (levelLeast > 1.f) {
+        levelLeast = 1.f;
+    }
+    if (!(levelGreatest >= 0.f)) {
+        levelGreatest = 0.f;
+    }
+    else if (levelGreatest > 1.f) {
+        levelGreatest = 1.f;
+    }
+    if (levelGreatest < levelLeast) {
+        levelGreatest = levelLeast;
+    }
+    float least = levelLeast * gainMin;
+    float greatest = levelGreatest * gainMax;
+    if (least > greatest) {
+        least = greatest;
+    }
+    if (!(least >= 0.f)) {
+        least = 0.f;
+    }
+    if (!(greatest >= 0.f)) {
+        greatest = 0.f;
+    }
+    else if (greatest > 1.f) {
+        greatest = 1.f;
+    }
+    if (least > greatest) {
+        least = greatest;
+    }
+    pair[0] = least;
+    pair[1] = greatest;
+}
+
 } // namespace aalto2mod
 
 extern "C" void aalto2mod_after_core(
@@ -258,4 +405,9 @@ extern "C" void aalto2mod_core_timbre(float* timbreArg, const float* mod, const 
 extern "C" void aalto2mod_timbre_meter(const void* osc, void* voiceX19)
 {
     aalto2mod::timbreMeter(osc, voiceX19);
+}
+
+extern "C" void aalto2mod_am_meter(const void* synth, int index, float* pair)
+{
+    aalto2mod::amMeter(synth, index, pair);
 }

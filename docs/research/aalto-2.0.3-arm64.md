@@ -48,6 +48,7 @@ displaced instruction, which is that same word, and continues at "Return to".
 | core-timbre | `0x17674c` | `0x290032ad` | `stp w13, w12, [x21]` | `0x176750` | `aalto::AaltoOscillator::processCore` |
 | after-core | `0x17a66c` | `0x52800009` | `mov w9, #0` | `0x17a670` | `aalto::AaltoOscillator::operator()` |
 | timbre-meter | `0x2866c` | `0x9132a108` | `add x8, x8, #0xca8` | `0x28670` | `AaltoSynth::processVoice(int, Voice const&, …)` |
+| am-meter | `0x2017c` | `0x3947f268` | `ldrb w8, [x19, #0x1fc]` | `0x20180` | `AaltoSynth::processBlock(…)` |
 | osc-ui | `0x6b7dc` | `0xf85583a8` | `ldur x8, [x29, #-0xa8]` | `0x6b7e0` | `AaltoSynthView::makeOscWidgets(ml::Rect)` |
 | move-list | `0x73324` | `0x6db82beb` | `stp d11, d10, [sp, #-0x80]!` | `0x73328` | `AaltoSynthView::setupWidgets()` |
 
@@ -59,7 +60,7 @@ The osc-ui site is the stack-protector load at the single normal exit of
 `makeOscWidgets`; see "The osc-ui site" below. The move-list site is the first
 instruction of `setupWidgets`; see "The move-list site" below.
 
-There are seven hook sites. The site `0x17665c` in `AaltoOscillator::processCore`, first
+There are eight hook sites. The site `0x17665c` in `AaltoOscillator::processCore`, first
 taken for the FM gate, is not one: the gate is the voice hook's work, which has the
 oscillator called with a copy of its input block in which the index row is zero
 (`gatedInput` in `mod/src/osc_state.cpp`). (Corrected on 2026-12-08: this table listed
@@ -69,7 +70,9 @@ why.) The voice hook also keeps the plugin's own index row in the oscillator's e
 which the AM and timbre routes take their depth from: "The patcher" below. The
 timbre-meter site was added the same day: it stands after the oscillator
 stage of `processVoice`, and "The modulation display" below says what it is for. The
-move-list site was added on 2026-12-10.
+move-list site was added on 2026-12-10. The am-meter site was added on 2026-12-31: it
+sits in the publisher of `processBlock`, before the editor check of a one-voice meter's
+pair, and "The carrier-out meter hook" below says what it is for.
 
 ## Plugin functions called by absolute address
 
@@ -279,6 +282,11 @@ written:
   store. No vector register.
 - timbre-meter, `0x28670`: `x8`, which the displaced add reads. No vector register: the
   first ones the stock code reads after the site are loaded, at `0x28670`.
+- am-meter, `0x20180`: `x8`, which the displaced load supplies. No vector register and
+  no other caller-saved register is live across the site: the first instruction after
+  the resume point is a `cmp`, and the code after that loads or writes every
+  caller-saved register before reading it. `x19` (synth), `x27` (table index), `x20`,
+  `x23`, `x26` and `x30` are live and are kept or saved by the stub as for the others.
 - voice, `0x27c20`: `x8`, and `x0` and `x1` are the call's arguments. `x30` is dead there:
   processVoice saved its return address in its prologue, and the `bl` at `0x27c20` sets
   it afresh.
@@ -583,8 +591,9 @@ top of its call, and writes nothing to it ("Structures").
 ## The modulation display
 
 How a dial of the plugin shows what moves its knob, read on the thin slice and measured
-in the harness on 2026-12-08. It is one mechanism for every dial, and the mod feeds one
-more signal into it: the timbre route.
+in the harness on 2026-12-08. It is one mechanism for every dial, and the mod feeds two
+more signals into it: the timbre route on the timbre dial and the AM route on the
+carrier's output-level dial.
 
 **The meters of a voice.** While the editor is open, `AaltoSynth::processVoice` stores
 the least and the greatest value of each modulated control signal in the voice: two rows
@@ -624,11 +633,23 @@ to −0.00845 in the block read, and the pair is 0.48 … 0.48, both ends on the
 the clamp because the modulation took the frequency below zero for the whole block.
 
 **The publisher.** After its voices, `AaltoSynth::processBlock` walks the table
-(`0x1ffc8`–`0x203e0`). For an entry whose dial draws voices it gathers the pair of each
-active voice from the same base, `synth + 0x350` and `0x4660` a voice (`0x1f71c`,
-`0x20258`–`0x2026c`), and while the editor is open it stores the array
-through the `ml::SignalProcessor::PublishedSignal` named after the entry's meter,
+(`0x1ffc8`–`0x203e0`). For an entry whose dial draws eight voices (or more than one) it
+gathers the pair of each active voice from the same base, `synth + 0x350` and `0x4660` a
+voice (`0x1f71c`, `0x20258`–`0x2026c`), and while the editor is open it stores the
+array through the `ml::SignalProcessor::PublishedSignal` named after the entry's meter,
 `osc/timbre/meter` among them.
+
+For an entry whose dial draws **one** voice the publisher takes a different path
+(`0x20148`–`0x20184`): its pair is the least and the greatest of the first and last
+samples of the entry's 64-float smoothed parameter signal, at `synth + 0x49e40 + 0x100
+* index` (`0x1ffd0`–`0x20178`). `osc/carrier_out` is entry 68 and draws one voice, so
+its meter is the carrier output level's smoothed signal, not a voice meter row. The pair
+is written to `sp + 0x5c0` and `sp + 0x5c4` (`0x20174`, `0x20178`); `0x2017c` loads the
+synth's editor byte and `0x20180` checks it, and while it is 1 the pair is stored
+through the `PublishedSignal` named `osc/carrier_out/meter`. Measured in the harness
+under the debugger with the editor byte set to 1: the pair glides in over 18 blocks from
+0.000434 … 0.027778 at block 0 to 0.5 … 0.5 from block 18 on, the carrier-out knob's
+0.5.
 
 **The dial.** `AaltoSynthView::setupWidgets` (`0x73324`) gives every dial whose
 parameter the table marks the properties `signal_name_2`, `<param>/meter`, and
@@ -672,6 +693,44 @@ route. The hook stores the route's own pair over it:
   no stale pair can be shown in the next, in which the route may not run.
 - Nothing else is the mod's. The publisher and the dial are the plugin's own, and the
   plugin's input block is not written ("The modulation meter").
+
+**The carrier-out meter hook.** The AM route multiplies the carrier inside the
+oscillator, in `afterCore`, after the core call. The carrier-out dial's stock pair is
+the parameter signal the publisher reads before any voice code touches it, so like the
+timbre dial it would stand still while the sound swings. The mod feeds it the AM
+route's own range:
+
+- `afterCore`, when the AM route runs, folds the least and the greatest magnitude of its
+  amplitude factor `(1 − r) + r · mod` over the 64 samples of the block (`foldAmMeter` in
+  `mod/src/core_hooks.cpp`), with a sample the route leaves dry counting as factor 1, a
+  negative factor at its magnitude and the result held to 0…1. Both core calls of an
+  invocation fold into one pair in the oscillator's state entry (`amMeterMin`,
+  `amMeterMax`, `amMeterValid`), as the timbre meter does. The voice hook clears
+  `amMeterValid` at the start of every invocation (`keepIndexRow`), so a pair belongs to
+  one invocation and is only ever read for the block that follows it.
+- The am-meter hook, at `0x2017c`, runs in `processBlock`'s publisher for every entry
+  whose meter draws one voice, after the publisher has computed that entry's pair into
+  `sp + 0x5c0` and before the editor check. For entry 68 only (`amMeter` in the same
+  file) it pins each of the synthesizer's eight oscillators in turn, aggregates the AM
+  pairs waiting on them into their union — least with least, greatest with greatest —
+  and spends every pair, valid or not, so nothing lingers into the next block. It then
+  replaces the stock pair by the carrier-out level times that range (least with least,
+  greatest with greatest), clamped to 0…1. For every other entry it returns without
+  touching anything; with no pair waiting the stock pair stands.
+- Two consequences are the design's: the trail is scaled by the carrier-out knob, so at
+  the default 0.5 the pair lives in 0…0.5 and moves down from the knob as the mod index
+  opens; and because the dial draws one voice while the route runs per voice, the pair
+  is the union of the ranges of all sounding voices rather than one voice's.
+- Measured in the harness under the debugger with the editor byte set to 1 and the
+  carrier-out knob at 0.5: with AM off the pair settles at 0.5 … 0.5; with FM off, AM on
+  and the mod index at half it reads 0.0151 … 0.3745 at block 20, 0.1708 … 0.4959 at
+  block 25 and 0.0445 … 0.4253 at block 39; at the full index 0.0016 … 0.4698 at block
+  20, 0.0021 … 0.4918 at block 25 and 0.0010 … 0.4939 at block 30. At carrier-out 0.25
+  the full-index pair is 0.0008 … 0.2349 at block 20 and 0.0010 … 0.2459 at block 25:
+  half the carrier-out-knob-at-0.5 pair, as the scaling says.
+- The audio path is untouched: the hook changes only the pair in the publisher's frame,
+  and the smoothed parameter signal it reads is never written. With AM off, and for
+  every other one-voice meter, the pair is bit for bit the publisher's own.
 
 The constants are in `mod/src/aalto_build.hpp` ("The modulation meter of a voice").
 

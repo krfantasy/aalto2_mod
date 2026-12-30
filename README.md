@@ -22,7 +22,7 @@ be read start to finish:
   and the real parameter units; the AM and timbre routes below then run the plugin's
   own vactrol code, `ml::Vactrol`, rather than a port of it.
 - **The patch.** One added load command pulls a dylib into a copy of the vendor's
-  bundle. Seven hooks, one at each of seven sites, each checked against the instruction
+  bundle. Eight hooks, one at each of eight sites, each checked against the instruction
   word it expects, hand moments of the plugin's audio and UI paths to the dylib through
   branch stubs in the binary's own code cave; the patched pages are made writable,
   changed, and made executable again; the bundle is re-signed ad hoc. The modded build
@@ -35,9 +35,10 @@ be read start to finish:
 - **State for the audio thread.** The routes need per-oscillator memory: a lock-free
   table of 256 entries whose owner, pin count and generation share one atomic word. A
   thread reads or resets an entry only while it holds a pin on it; the voice hook pins
-  its oscillator's entry for the whole invocation, and the timbre-meter hook at the end
-  of its stage releases it. On the audio thread no allocation, no lock, no logging, no
-  throwing — ever.
+  its oscillator's entry for the whole invocation, the timbre-meter hook at the end of
+  its stage releases it, and the AM-meter hook in the publisher reads the range of
+  carrier amplitude the AM route left. On the audio thread no allocation, no lock, no
+  logging, no throwing — ever.
 - **UI and parameters in a closed binary.** The three toggles are real VST3 parameters
   (automatable, saved in presets) drawn with the plugin's own widget classes, with the
   stock popup — locks and arrows — working.
@@ -94,6 +95,24 @@ half the depth, and at zero the AM and timbre routes change nothing.
   debugger: the pair behind the dial is 0 … 0 in the first two blocks of the note,
   0 … 0.18 at 13 ms, 0.37 … 0.52 at 16 ms and 0 … 0.99 at 80 ms. With the route off the
   dial shows what it shows in the vendor's plugin. Not yet looked at in Live.
+- **The carrier-out dial shows the AM route.** The upper of the two little dials at the
+  right edge of the oscillator panel is `osc/carrier_out`, the carrier's output level. With
+  `am` on, its trail follows the carrier's amplitude as the modulator swings it: for
+  each block the dial gets the carrier-out level times the magnitude of the AM factor
+  `(1 − r) + r · mod` the route applied, least and greatest over the block and across
+  whatever voices are sounding, clamped to the dial's 0 … 1 range. So the trail opens
+  downward from the level the knob stands at as the mod index turns up, the negative
+  half of a ring-modulated swing counted at its magnitude, and with AM off the dial
+  shows its stock smoothed level. That dial is a one-voice dial and its stock pair is
+  the block's smoothed `osc/carrier_out` parameter, not a voice meter row, so a new
+  eighth hook replaces the pair in `AaltoSynth::processBlock`'s publisher just before it
+  is checked and published; the audio path and the parameter signal are not touched.
+  Measured in the harness with the editor's flag set by the debugger, FM off and the
+  carrier-out knob at its default 0.5: with AM off the pair settles at 0.5 … 0.5; with
+  AM on and the mod index at half it reads 0.015 … 0.375 at block 20 and 0.171 … 0.496
+  at block 25, and at the full index 0.002 … 0.470 at block 20 and 0.002 … 0.492 at
+  block 25. At carrier-out 0.25 the same full-index render reads 0.001 … 0.246. Not yet
+  looked at in Live.
 - **On the panel**: three small squares with the captions `am`, `timbre` and `fm`, from
   left to right, in the bottom row of the Complex Oscillator between the MODULATOR and
   CARRIER labels. Each toggle's clickable area is its `bounds`, a 0.29 × 0.28-cell
@@ -300,7 +319,7 @@ holds for no other build.
 
 - The tooling accepts that build alone. It checks the whole binary's SHA-256 before it
   copies or patches anything, and the install and restore scripts refuse any other.
-- The dylib checks each of its seven hook sites for the instruction word it expects and
+- The dylib checks each of its eight hook sites for the instruction word it expects and
   skips a hook whose site holds another word. `/tmp/aalto2mod.log` then has a `skip …`
   line where an installed hook gives `installed …`.
 - A vendor update replaces the plugin with a build that all of this refuses. The mod

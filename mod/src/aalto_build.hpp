@@ -68,6 +68,19 @@ inline constexpr uint32_t kSiteTimbreMeter = 0x2866c; // add x8, x8, #0xca8
 inline constexpr uint32_t kWordTimbreMeter = 0x9132a108;
 inline constexpr uint32_t kReturnTimbreMeter = 0x28670;
 
+// AaltoSynth::processBlock(): the publisher's one-voice meter pair, after it has computed
+// the pair of the carrier's output level (index 68) into sp + 0x5c0 and before the
+// editor-visible check that decides whether to publish it. The stock code is
+//     ldrb w8, [x19, #0x1fc]
+//     cmp w8, #1
+//     b.ne 0x1ffbc
+// x19 is the synthesizer, x27 the table entry's index, and the two floats of the pair
+// sit at sp + 0x5c0 and sp + 0x5c4. No branch leads to 0x2017c or 0x20180: the site is
+// reached after the pair is stored and falls through to the cmp.
+inline constexpr uint32_t kSiteAmMeter = 0x2017c; // ldrb w8, [x19, #0x1fc]
+inline constexpr uint32_t kWordAmMeter = 0x3947f268;
+inline constexpr uint32_t kReturnAmMeter = 0x20180;
+
 // AaltoOscillator::operator(): the instruction after the call to processCore.
 inline constexpr uint32_t kSiteAfterCore = 0x17a66c; // mov w9, #0
 inline constexpr uint32_t kWordAfterCore = 0x52800009;
@@ -253,6 +266,7 @@ inline constexpr uint32_t kNodeValueOffset = 0x40;
 inline constexpr uint32_t kSynthParamStore = 0x28; // AaltoSynth -> its ParameterStore
 // AaltoSynth -> the real-value tree (ParameterStore + 0xd0).
 inline constexpr uint32_t kSynthRealTreeOffset = 0xf8;
+inline constexpr uint32_t kVoiceCount = 8;                // voice k is at synth + k * stride
 inline constexpr uint32_t kVoiceStride = 0x4660;          // voice k is at synth + k * kVoiceStride
 inline constexpr uint32_t kVoiceOscillatorOffset = 0x4b0; // Voice -> its oscillator
 
@@ -318,6 +332,18 @@ inline constexpr uint32_t kVoiceMeterTimbreLeastFromX19 =
     kVoiceMeterLeastFromX19 + 4 * kMeterIndexTimbre; // 0x449c
 inline constexpr uint32_t kVoiceMeterTimbreGreatestFromX19 =
     kVoiceMeterGreatestFromX19 + 4 * kMeterIndexTimbre; // 0x45c0
+
+// The amplitude dial of the carrier: osc/carrier_out is entry 68 of the same table, its
+// meter osc/carrier_out/meter, and its dial draws 1 voice. For the entries whose dial
+// draws one voice the publisher does not read the voice's meter rows above: it reads
+// the first and last samples of the entry's 64-sample smoothed parameter signal, at
+// synth + 0x49e40 + 0x100 * index, and publishes their least and greatest as the pair
+// (0x20148-0x2017c). The carrier-out meter hook of the mod runs at 0x2017c, after that
+// pair is in the frame, and replaces it with the range of the carrier amplitude as the
+// AM route swings it.
+inline constexpr uint32_t kMeterIndexCarrierOut = 68; // osc/carrier_out in the table
+inline constexpr uint32_t kSynthParamSignalBase = 0x49e40; // + 0x100 * index: 64 floats
+inline constexpr uint32_t kPublisherPairStackOffset = 0x5c0; // from sp: least, greatest
 
 // The byte that says whether the pass ran in a call. Unlike the rows it is addressed
 // from the voice's start, x19 − kVoiceX19Offset: the prologue copies the synthesizer's

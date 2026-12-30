@@ -13,7 +13,7 @@
 #include <string>
 #include <unistd.h>
 
-// The stubs of the seven hooks and the resume addresses they load, C linkage so
+// The stubs of the eight hooks and the resume addresses they load, C linkage so
 // the assembly references the plain names. mod_main.cpp fills each global in
 // before its hook is installed: the plugin's load address is random per run and
 // must not be baked into the stubs as movz/movk immediates.
@@ -23,6 +23,7 @@ uint64_t g_aalto2mod_voice_resume = 0;
 uint64_t g_aalto2mod_after_core_resume = 0;
 uint64_t g_aalto2mod_core_timbre_resume = 0;
 uint64_t g_aalto2mod_timbre_meter_resume = 0;
+uint64_t g_aalto2mod_am_meter_resume = 0;
 uint64_t g_aalto2mod_osc_ui_resume = 0;
 uint64_t g_aalto2mod_move_list_resume = 0;
 void aalto2mod_stub_ctor();
@@ -30,6 +31,7 @@ void aalto2mod_stub_voice();
 void aalto2mod_stub_after_core();
 void aalto2mod_stub_core_timbre();
 void aalto2mod_stub_timbre_meter();
+void aalto2mod_stub_am_meter();
 void aalto2mod_stub_osc_ui();
 void aalto2mod_stub_move_list();
 }
@@ -72,8 +74,8 @@ void installHooks()
     // change failed and how.
     if (!aalto2mod::protectionChangesWork(g_cave.next)) {
         aalto2mod::logLine(
-            "skip params, voice, after-core, timbre, timbre-meter, osc-ui and move-list: nothing "
-            "is installed"
+            "skip params, voice, after-core, timbre, timbre-meter, am-meter, osc-ui and move-list: "
+            "nothing is installed"
         );
         return;
     }
@@ -142,6 +144,17 @@ void installHooks()
         };
         const bool meterInstalled = aalto2mod::installHook(timbreMeter, g_cave);
         aalto2mod::logLine(meterInstalled ? "installed timbre-meter" : "skip timbre-meter");
+
+        // The display of the AM route on the carrier's amplitude dial. It reads the pair
+        // the after-core hook folds and consumes it; without that hook no pair is ever
+        // waiting, so the two may be installed in either order and each on its own.
+        g_aalto2mod_am_meter_resume = base + aalto2mod::b203::kReturnAmMeter;
+        const aalto2mod::HookSpec amMeter{
+            base + aalto2mod::b203::kSiteAmMeter, aalto2mod::b203::kWordAmMeter,
+            reinterpret_cast<const void*>(&aalto2mod_stub_am_meter), "am-meter"
+        };
+        const bool amMeterInstalled = aalto2mod::installHook(amMeter, g_cave);
+        aalto2mod::logLine(amMeterInstalled ? "installed am-meter" : "skip am-meter");
 
         g_aalto2mod_osc_ui_resume = base + aalto2mod::b203::kReturnOscUi;
         const aalto2mod::HookSpec oscUi{

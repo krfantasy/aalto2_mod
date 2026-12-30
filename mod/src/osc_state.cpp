@@ -157,8 +157,9 @@ void resetRoute(RouteState& route)
 }
 
 // A new owner starts from zero: no depth behind it, its routes faded out, their
-// vactrols as the plugin constructs them and not yet tuned, no index row, and no timbre
-// meter waiting: the pair in the slot belongs to the oscillator that had it.
+// vactrols as the plugin constructs them and not yet tuned, no index row, and neither a
+// timbre nor an AM meter waiting: the pairs in the slot belong to the oscillator that
+// had it.
 void resetValues(OscState& slot)
 {
     slot.fm = 0.f;
@@ -171,6 +172,9 @@ void resetValues(OscState& slot)
     slot.tmMeterMin = 0.f;
     slot.tmMeterMax = 0.f;
     slot.tmMeterValid = false;
+    slot.amMeterMin = 0.f;
+    slot.amMeterMax = 0.f;
+    slot.amMeterValid = false;
     for (float& sample : slot.indexRow) {
         sample = 0.f;
     }
@@ -494,6 +498,7 @@ void keepIndexRow(OscState& st, const float* rows)
     st.amRoute.stepped = false;
     st.tmRoute.call = 0;
     st.tmRoute.stepped = false;
+    st.amMeterValid = false;
 }
 
 } // namespace aalto2mod

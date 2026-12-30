@@ -238,11 +238,11 @@ class RenderTestCase(unittest.TestCase):
         `seconds` long.
 
         The log proves the hooks were live: the gate is the voice hook's work, the
-        AM route is the after-core hook's, the timbre route the core-timbre hook's and
-        its display the timbre-meter hook's, and a hook that did not install ("skip
-        voice", "skip after-core", "skip timbre", "skip timbre-meter": a word mismatch
-        or a protection failure) renders bit-identical too, so the sound alone could
-        not tell.
+        AM route is the after-core hook's and its display the am-meter hook's, the
+        timbre route the core-timbre hook's and its display the timbre-meter hook's,
+        and a hook that did not install ("skip voice", "skip after-core", "skip
+        timbre", "skip timbre-meter", "skip am-meter": a word mismatch or a protection
+        failure) renders bit-identical too, so the sound alone could not tell.
         """
         log = self.tmp(f"{Path(name).stem}.log")
         at_rate = ("--rate", str(rate)) if rate is not None else ()
@@ -427,9 +427,10 @@ class AmRouteTests(RenderTestCase):
     OTHER_RATES = (44100, 96000)
 
     def render_am(self, name: str, *flags: str, rate: int = None) -> Path:
-        """A modded render of A3 with the voice and the after-core hook proven live."""
+        """A modded render of A3 with the voice, the after-core and the am-meter hook
+        proven live."""
         return self.render_modded(name, "--note", NOTE_A3, *flags,
-                                  hooks=("voice", "after-core"), rate=rate)
+                                  hooks=("voice", "after-core", "am-meter"), rate=rate)
 
     def test_am_on_with_index_zero_is_bit_identical_to_pristine(self):
         # AM on, with the mod index knob at its default of zero: the route has no
