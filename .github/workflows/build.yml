@@ -1,5 +1,7 @@
 # Builds everything and runs the full test suite: the same step tools/build.sh takes
-# before an install, on every push, every pull request, every branch.
+# before an install, on every push and pull request that changes something the build
+# or tests read. Commits confined to docs, README or repository metadata run nothing,
+# so they do not take a macOS runner slot from a code change.
 #
 # What the runner needs and where it comes from:
 # - The vendor's plugin. Aalto 2 2.0.3 is downloadable without a form from Madrona
@@ -11,13 +13,33 @@
 #   the clone is large.
 # - A macOS on Apple Silicon runner: the mod patches the arm64 slice of the plugin and
 #   its hook stubs are arm64 assembly (CMakeLists.txt pins CMAKE_OSX_ARCHITECTURES
-#   arm64). macos-15 is the current arm64 image; macos-13, the only Intel one, stays
-#   out of the picture.
+#   arm64). macos-latest is the current arm64 image (macOS 26 today); the Intel images
+#   (macos-15-intel, macos-26-intel) cannot execute the arm64 binaries this project
+#   builds and tests.
+# - A hosted runner that actually becomes available. GitHub has been short of macOS
+#   arm64 capacity since late 2026, so a queued job can be cancelled after about 15
+#   minutes without running a step. `.github/workflows/rerun-unacquired.yml` retries
+#   only those jobs, a bounded number of times; `timeout-minutes` does not extend the
+#   queue wait, and the arm64 labels share the same pool.
 name: build
 
 on:
   push:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.gitignore'
+      - '.git-blame-ignore-revs'
+      - 'THE-LICENSE.txt'
+      - '.clang-format'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.gitignore'
+      - '.git-blame-ignore-revs'
+      - 'THE-LICENSE.txt'
+      - '.clang-format'
   workflow_dispatch:
 
 # A push to a branch with an open pull request fires both triggers; keep only the
@@ -28,7 +50,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 

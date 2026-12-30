@@ -1,0 +1,209 @@
+# Re-runs the build when GitHub cancels it before a hosted macOS arm64 runner is
+# acquired. Since late 2026 the GitHub-hosted macOS arm64 pool has been short of
+# capacity: a queued job can wait about 15 minutes and then be cancelled with no
+# steps run and the annotation
+#
+#   The job was not acquired by Runner of type hosted even after multiple attempts
+#
+# together with the notice "Due to capacity constraints, jobs targeting macOS arm64
+# runners may experience longer queue times". That is GitHub capacity, not a build
+# or test failure: `timeout-minutes` does not extend the queue wait, and the arm64
+# labels (macos-latest, macos-26, macos-15) share the same pool, so another label
+# does not add capacity.
+#
+# This workflow sees such a build run complete, proves that every failed job in it
+# never ran a step because no runner was acquired, and asks GitHub to run those jobs
+# again. It stops after MAX_ATTEMPTS so a longer outage stays red instead of being
+# retried forever.
+#
+# Safety:
+# - Only jobs with conclusion `cancelled`, zero steps and the "was not acquired by
+#   Runner" annotation are retried. A job that ran and failed is never retried, and
+#   neither is a run that has any such real failure next to an unacquired job, so
+#   tests stay honest.
+# - A run is retried only while it is still the newest run in its build.yml
+#   concurrency group: re-running a superseded run would cancel the newer run.
+# - It runs on ubuntu-latest, checks out no code and executes none: API calls only.
+#
+# Manual use: `gh workflow run rerun-unacquired.yml -f run_id=<id> [-f dry_run=true]`.
+name: rerun-unacquired
+
+on:
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: build run id to inspect
+        required: true
+        type: string
+      dry_run:
+        description: print the decision without re-running anything
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rerun-unacquired-${{ github.event.workflow_run.id || inputs.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  rerun:
+    name: retry jobs that never acquired a runner
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - name: Re-run jobs that never acquired a hosted runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          MAX_ATTEMPTS: "10"
+          EVENT_ATTEMPT: ${{ github.event.workflow_run.run_attempt || '' }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::run_id must be numeric"; exit 1; }
+          api="repos/${GH_REPO}/actions"
+
+          run_json="$(gh api "${api}/runs/${RUN_ID}")"
+          field() { jq -r "${1} // \"\"" <<<"$run_json"; }
+          status="$(field .status)"
+          conclusion="$(field .conclusion)"
+          attempt="$(field .run_attempt)"
+          workflow_id="$(field .workflow_id)"
+          event="$(field .event)"
+          head_branch="$(field .head_branch)"
+          path="$(field .path)"
+          created_at="$(field .created_at)"
+          echo "run=${RUN_ID} workflow=${path} event=${event} branch=${head_branch} status=${status} conclusion=${conclusion} attempt=${attempt}"
+
+          case "$path" in
+            .github/workflows/build.yml) ;;
+            *) echo "skip: ${path} is not the build workflow"; exit 0 ;;
+          esac
+          if [ "$status" != "completed" ] || [ "$conclusion" = "success" ]; then
+            echo "skip: run is not a completed non-success run"
+            exit 0
+          fi
+          if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+            echo "::warning::run ${RUN_ID} already reached ${attempt} attempts (limit ${MAX_ATTEMPTS}); leaving it failed"
+            exit 0
+          fi
+          if [ -n "${EVENT_ATTEMPT:-}" ] && [ "$attempt" != "$EVENT_ATTEMPT" ]; then
+            echo "skip: this event is for attempt ${EVENT_ATTEMPT}, but run is now attempt ${attempt}"
+            exit 0
+          fi
+
+          # build.yml groups runs by workflow and GitHub ref with cancel-in-progress.
+          # A retry of an older run in the same group would cancel the newer one, so
+          # only the newest run for this ref may be retried. A newer run retries itself
+          # when its own attempt finishes unacquired. The key uses the event's head
+          # branch rather than the exact ref; that is conservative (a branch and tag
+          # sharing a name, or two fork PRs sharing a head branch, compare as one group
+          # and may skip a retry) but never misses a newer run in the same group.
+          ref_filter='if .event == "pull_request" then "pr:\(.head_branch // "")" else "ref:\(.head_branch // "")" end'
+          current_ref="$(jq -r "$ref_filter" <<<"$run_json")"
+          superseded=false
+          runs_tsv="$(gh api --paginate "${api}/workflows/${workflow_id}/runs?per_page=100" \
+            --jq ".workflow_runs[] | [.id, .created_at, (${ref_filter})] | @tsv")"
+          [ -n "$runs_tsv" ] || { echo "::error::empty workflow run listing; refusing to re-run"; exit 1; }
+          while IFS=$'\t' read -r other_id other_created other_ref; do
+            [ -n "$other_id" ] || continue
+            [ "$other_id" = "$RUN_ID" ] && continue
+            if [ "$other_ref" = "$current_ref" ] && { [ "$other_created" \> "$created_at" ] || { [ "$other_created" = "$created_at" ] && [ "$other_id" -gt "$RUN_ID" ]; }; }; then
+              superseded=true
+              echo "skip: superseded by newer run ${other_id} (${other_created}) in concurrency group ${current_ref}"
+              break
+            fi
+          done <<< "$runs_tsv"
+          if [ "$superseded" = true ]; then
+            exit 0
+          fi
+
+          # A failed job is only retryable when it was cancelled before any step ran
+          # and carries GitHub's runner-acquisition annotation. Every non-success job
+          # must match; otherwise a real failure is present and the run stays failed.
+          jobs_tsv="$(gh api --paginate "${api}/runs/${RUN_ID}/attempts/${attempt}/jobs?per_page=100" \
+            --jq '.jobs[] | [.id, .name, (.conclusion // ""), ((.steps // []) | length), (.runner_id // 0)] | @tsv')"
+          unacquired=()
+          real_failure=false
+          while IFS=$'\t' read -r job_id job_name job_conclusion steps runner_id; do
+            [ -n "$job_id" ] || continue
+            case "$job_conclusion" in
+              success|skipped) continue ;;
+            esac
+            if [ "$job_conclusion" != "cancelled" ] || [ "$steps" -ne 0 ] || [ "$runner_id" -ne 0 ]; then
+              echo "skip: job '${job_name}' ended ${job_conclusion:-unknown} after ${steps} step(s) on runner ${runner_id}; not a runner-acquisition failure"
+              real_failure=true
+              continue
+            fi
+            messages="$(gh api --paginate "repos/${GH_REPO}/check-runs/${job_id}/annotations" --jq '.[].message')"
+            if [[ "$messages" != *"was not acquired by Runner"* ]]; then
+              echo "skip: cancelled job '${job_name}' has no runner-acquisition annotation"
+              real_failure=true
+              continue
+            fi
+            unacquired+=("$job_id")
+          done <<< "$jobs_tsv"
+          if [ "$real_failure" = true ]; then
+            echo "skip: run has a failure that is not runner acquisition; leaving it for a person"
+            exit 0
+          fi
+          if [ "${#unacquired[@]}" -eq 0 ]; then
+            echo "skip: no job was cancelled for lack of a hosted runner"
+            exit 0
+          fi
+
+          echo "unacquired jobs: ${unacquired[*]} (attempt ${attempt} of at most ${MAX_ATTEMPTS})"
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "dry run: would re-run ${#unacquired[@]} job(s)"
+            exit 0
+          fi
+
+          # Re-check immediately before the POST: the run must still be the same
+          # completed failed attempt and still the newest run for its ref. A push can
+          # land while this step is reading, and re-running the old run then would
+          # cancel the new one through build.yml's concurrency group.
+          fresh_json="$(gh api "${api}/runs/${RUN_ID}")"
+          fresh_status="$(jq -r '.status // ""' <<<"$fresh_json")"
+          fresh_conclusion="$(jq -r '.conclusion // ""' <<<"$fresh_json")"
+          fresh_attempt="$(jq -r '.run_attempt // ""' <<<"$fresh_json")"
+          if [ "$fresh_status" != "completed" ] || [ "$fresh_conclusion" = "success" ] || [ "$fresh_attempt" != "$attempt" ]; then
+            echo "skip: run changed while inspecting (status=${fresh_status} conclusion=${fresh_conclusion} attempt=${fresh_attempt}); not re-running"
+            exit 0
+          fi
+          fresh_runs_tsv="$(gh api --paginate "${api}/workflows/${workflow_id}/runs?per_page=100" \
+            --jq ".workflow_runs[] | [.id, .created_at, (${ref_filter})] | @tsv")"
+          [ -n "$fresh_runs_tsv" ] || { echo "::error::empty workflow run listing; refusing to re-run"; exit 1; }
+          fresh_superseded=false
+          while IFS=$'\t' read -r other_id other_created other_ref; do
+            [ -n "$other_id" ] || continue
+            [ "$other_id" = "$RUN_ID" ] && continue
+            if [ "$other_ref" = "$current_ref" ] && { [ "$other_created" \> "$created_at" ] || { [ "$other_created" = "$created_at" ] && [ "$other_id" -gt "$RUN_ID" ]; }; }; then
+              fresh_superseded=true
+              echo "skip: superseded by newer run ${other_id} (${other_created}) while inspecting"
+              break
+            fi
+          done <<< "$fresh_runs_tsv"
+          if [ "$fresh_superseded" = true ]; then
+            exit 0
+          fi
+
+          if [ "${#unacquired[@]}" -eq 1 ]; then
+            gh api -X POST "${api}/jobs/${unacquired[0]}/rerun"
+          else
+            gh api -X POST "${api}/runs/${RUN_ID}/rerun-failed-jobs"
+          fi
+          echo "::notice::re-ran ${#unacquired[@]} unacquired job(s) of run ${RUN_ID} (was attempt ${attempt})"
